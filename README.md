@@ -22,12 +22,18 @@ go test -run=Example -v
 ## Features
 
 - **Fluent immutable builders** — every chain method returns a new copy; fork freely
-- **Multi-dialect** — PostgreSQL (`$N`), MySQL/SQLite (`?`)
-- **Observability** — configurable structured logging via `slog`, errors include SQL and args
+- **Multi-dialect** — PostgreSQL (`$N`), MySQL/SQLite (`?`), dialect-aware ON CONFLICT / ON DUPLICATE KEY
+- **Error translation** — driver errors mapped to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization`
+- **Observability** — configurable structured logging via `slog`, errors include SQL and args via `QueryError`
 - **Locking** — `ForUpdate().SkipLocked()`, `ForShare().NoWait()`, `Of(tables...)`
-- **Pagination** — generic `Paginate[T]` helper with COUNT + data query
+- **Pagination** — `Paginate[T]` (2 round-trips) and `PaginateWithCount[T]` (1 round-trip via `COUNT(*) OVER()`)
 - **Transactions** — `DB.Tx()` with auto-rollback on error or panic
-- **CTE** — `WithCTE()` / `WithSelectCTE()` for common table expressions
+- **CTE** — `CTE().WithCTE()` / `WithSelectCTE()` for common table expressions
+- **UNION / INTERSECT / EXCEPT** — `Union()`, `Intersect()`, `Except()` with `All` variants
+- **Subquery in FROM** — `FromSubquery(builder, alias)` for nested selects
+- **Window functions** — `RowNumber().Over().PartitionBy(...).OrderBy(...).As(alias)` and more
+- **JSONB / array operators** — `Cond.JsonContains`, `Cond.JsonHasKey`, `Cond.ArrayOverlaps`, `Cond.ArrayContains`
+- **Batch inserts** — `InsertBuilder.BatchSize(n)` splits multi-row inserts into chunks
 - **Migrations** — `MigrateUp`, `MigrateDown`, `MigrateTo`, `MigrateStep` via `golang-migrate`
 - **Conditional Where** — `WhereIf(cond, pred)` for dynamic filters
 - **Sort whitelist** — `AllowSort(cols...)` prevents ORDER BY injection
@@ -40,7 +46,10 @@ go test -run=Example -v
 |---|---|
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
-| `example_test.go` | 18 runnable examples covering every API surface |
+| `docs/LIMITATIONS.md` | Known limitations |
+| `example_test.go` | 55 runnable examples covering every API surface, verified by `go test` |
+| `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
+| `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
 ## Dependencies
 
@@ -54,7 +63,7 @@ No ORM, no reflection-based cloning, no implicit database driver imports.
 - **Same builders in transactions** — `TxDB.Select()` / `Insert()` / `Update()` / `Delete()` return the exact same builder types as `DB`. No separate `Tx*Builder` types to learn.
 - **Immutability** — every chain method returns a new copy; fork freely.
 - **Dialect-aware** — PostgreSQL (`$N`), MySQL/SQLite (`?`), `ON CONFLICT` vs `ON DUPLICATE KEY`.
-- **Observability** — errors include SQL and args via `QueryError`; optional `slog` logging.
+- **Observability** — errors include SQL and args via `QueryError`; optional `slog` logging; driver errors translated to sentinels.
 
 ## Quick reference
 
@@ -64,11 +73,14 @@ db.Select("id", "name").From("users").Where(Cond.Eq("id", id)).One(ctx, &user)
 db.Select("*").From("users").OrderBy("name", ASC).All(ctx, &users)
 db.Select("*").From("users").Count(ctx)
 db.Select("1").From("users").Where(Cond.Eq("email", e)).Exists(ctx)
+db.Select("*").FromSubquery(inner, "sub").All(ctx, &results)
+active.Union(archived).OrderBy("name", ASC).All(ctx, &results)
 
 // INSERT
 db.Insert("users").Columns("id", "name").Values(id, name).Exec(ctx)
 db.Insert("users").Columns("id", "name").Values(id, name).Returning("id").One(ctx, &u)
 db.Insert("users").SetMap(m).OnConflict("(id) DO UPDATE SET name = EXCLUDED.name").Exec(ctx)
+db.Insert("users").Values("1", "A").Values("2", "B").BatchSize(100).Exec(ctx)
 
 // UPDATE
 db.Update("users").Set("name", "Bob").Where(Cond.Eq("id", id)).Exec(ctx)
@@ -88,6 +100,7 @@ db.Tx(ctx, func(tx *xdb.TxDB) error {
 
 // Pagination
 result, _ := xdb.Paginate[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
+result, _ := xdb.PaginateWithCount[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
 
 // Locking
 db.Select("*").From("orders").Lock(ForUpdate().SkipLocked()).All(ctx, &orders)
@@ -96,6 +109,10 @@ db.Select("*").From("orders").Lock(ForUpdate().SkipLocked()).All(ctx, &orders)
 db.CTE().WithCTE("recent", `SELECT * FROM orders WHERE created_at > NOW() - INTERVAL '7 days'`).
     Select("id", "total").From("recent").All(ctx, &results)
 
+// Window functions
+db.Select("name", RowNumber().Over().PartitionBy("dept").OrderBy("salary", DESC).As("rank")).
+    From("employees").All(ctx, &results)
+
 // Migrations
 db.MigrateUp(embedFS, "migrations")
 
@@ -103,7 +120,14 @@ db.MigrateUp(embedFS, "migrations")
 Cond.Eq, Cond.NotEq, Cond.Gt, Cond.Lt, Cond.GtOrEq, Cond.LtOrEq
 Cond.Like, Cond.ILike, Cond.IsNull, Cond.IsNotNull
 Cond.In, Cond.Between, Cond.Search, Cond.Raw
+Cond.JsonContains, Cond.JsonHasKey
+Cond.ArrayOverlaps, Cond.ArrayContains
 Cond.And(preds...), Cond.Or(preds...)
+
+// Error handling
+err := db.Insert("users").Columns("email").Values("dupe@x.com").Exec(ctx)
+if errors.Is(err, xdb.ErrDuplicateKey) { /* handle gracefully */ }
+if errors.Is(err, xdb.ErrForeignKeyViolation) { /* handle gracefully */ }
 
 // Raw SQL
 db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)

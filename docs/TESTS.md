@@ -71,6 +71,6 @@ Remaining uncovered lines are real-DB-only (`New`, `Ping`, `Migrate*`) or intent
 
 ## Example functions
 
-`example_test.go` contains **53 Example functions** that are compiled and verified by `go test`. They demonstrate every major API surface using `xdb.Wrap(&sqlx.DB{})` (no real connection needed) and verify the generated SQL and args match expected output.
+`example_test.go` contains **55 Example functions** that are compiled and verified by `go test`. They demonstrate every major API surface using `xdb.Wrap(&sqlx.DB{})` (no real connection needed) and verify the generated SQL and args match expected output.
 
 These examples also appear in the `go doc` output and on `pkg.go.dev`.

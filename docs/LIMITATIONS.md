@@ -4,6 +4,7 @@
 
 - **sqlx dependency required** — struct scanning, transactions, and `Rows` iteration are delegated to `github.com/jmoiron/sqlx`. xdb cannot execute queries without it.
 - **`One()` / `All()` / `Each()` need a real DB** — `ToSQL()` works without a connection, but execution methods require a live `*sqlx.DB`.
+- **Error translation is best-effort** — driver error matching uses string patterns and may miss edge cases or future driver versions. Unmatched errors are returned as-is.
 
 ## SQL coverage
 
