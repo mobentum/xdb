@@ -135,8 +135,8 @@ db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
 
 ## Database support
 
-| Database | Placeholder | Driver |
-|---|---|---|
-| PostgreSQL | `$N` | `lib/pq` or `pgx` |
-| MySQL / MariaDB | `?` | `go-sql-driver/mysql` |
-| SQLite | `?` | `mattn/go-sqlite3` or `modernc.org/sqlite` |
+| Database | Placeholder | RETURNING | Driver |
+|---|---|---|---|
+| PostgreSQL | `$N` | ✅ | `lib/pq` or `pgx` |
+| MySQL / MariaDB | `?` | ❌ (< 8.0.21) | `go-sql-driver/mysql` |
+| SQLite | `?` | ✅ (≥ 3.35) | `mattn/go-sqlite3` or `modernc.org/sqlite` |
