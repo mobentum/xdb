@@ -76,12 +76,24 @@ type DB struct {
 	pf         placeholderFormat
 	logger     *slog.Logger
 	logQueries bool
-	dsn        string // stored for migration support
+	dsn        string     // stored for migration support
+	txOverride *sqlx.Tx  // when set, queries use this tx instead of the pool
+}
+
+// WithTx returns a copy of DB that routes all queries through the given transaction.
+func (d *DB) WithTx(tx *sqlx.Tx) *DB {
+	cp := *d
+	cp.txOverride = tx
+	return &cp
 }
 
 func (d *DB) ec() execContext {
+	ext := queryExecutor(d.db)
+	if d.txOverride != nil {
+		ext = d.txOverride
+	}
 	return execContext{
-		ext:        d.db,
+		ext:        ext,
 		pf:         d.pf,
 		driverName: d.dialect.DriverName(),
 		logfn:      d.logQuery,
