@@ -3,6 +3,7 @@ package xdb
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Sentinel errors returned by the query builder execution methods.
@@ -13,6 +14,16 @@ var (
 
 	// ErrNoRows is returned by ExecMustAffect when 0 rows were changed.
 	ErrNoRows = errors.New("no rows affected")
+
+	// ErrDuplicateKey is returned when an insert/update violates a unique constraint.
+	ErrDuplicateKey = errors.New("duplicate key")
+
+	// ErrForeignKeyViolation is returned when a reference violates a foreign key constraint.
+	ErrForeignKeyViolation = errors.New("foreign key violation")
+
+	// ErrSerialization is returned when a transaction fails due to concurrent access
+	// (deadlock, serialization failure, etc.).
+	ErrSerialization = errors.New("serialization failure")
 )
 
 // QueryError wraps an error with the query SQL and arguments that caused it.
@@ -29,3 +40,36 @@ func (e *QueryError) Error() string {
 }
 
 func (e *QueryError) Unwrap() error { return e.Err }
+
+// translateError maps driver-specific error strings to sentinel errors.
+// Supported drivers: postgres (lib/pq), mysql, sqlite3.
+func translateError(err error) error {
+	if err == nil {
+		return nil
+	}
+	s := err.Error()
+
+	// PostgreSQL (lib/pq)
+	if containsAny(s, "duplicate key", "duplicate key value", "UNIQUE constraint", "Duplicate entry") {
+		return ErrDuplicateKey
+	}
+	if containsAny(s, "foreign key constraint", "violates foreign key constraint",
+		"FOREIGN KEY constraint failed", "a foreign key constraint fails") {
+		return ErrForeignKeyViolation
+	}
+	if containsAny(s, "could not serialize access", "deadlock detected",
+		"Deadlock found", "serialization failure") {
+		return ErrSerialization
+	}
+
+	return err
+}
+
+func containsAny(s string, substrs ...string) bool {
+	for _, sub := range substrs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}

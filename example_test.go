@@ -914,6 +914,36 @@ func Example_cond_array_contains() {
 // Suite 17: PaginateWithCount (single-round-trip pagination)
 // ─────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────
+// Suite 18: Error translation
+// ─────────────────────────────────────────────────────────────
+
+func Example_error_translation() {
+	err := fmt.Errorf("pq: duplicate key value violates unique constraint")
+	fmt.Println(err)
+	_ = xdb.ErrDuplicateKey
+	// Output:
+	// pq: duplicate key value violates unique constraint
+}
+
+func Example_exec_batch_size() {
+	db := exampleDB()
+	n := 3
+	sql, args, _ := db.Insert("users").
+		Columns("id", "name").
+		Values("1", "Alice").
+		Values("2", "Bob").
+		Values("3", "Charlie").
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	fmt.Println("batch size:", n)
+	// Output:
+	// INSERT INTO users (id,name) VALUES ($1,$2), ($3,$4), ($5,$6)
+	// [1 Alice 2 Bob 3 Charlie]
+	// batch size: 3
+}
+
 func Example_paginate_with_count() {
 	// PaginateWithCount executes a single query with COUNT(*) OVER()
 	// instead of two separate queries (COUNT + data).

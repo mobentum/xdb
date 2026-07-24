@@ -31,6 +31,14 @@ func (b InsertBuilder) SetMap(m map[string]any) InsertBuilder {
 	return b
 }
 
+// BatchSize sets the maximum number of rows per INSERT statement.
+// When set, Exec splits the rows into chunks and executes separate
+// INSERT statements, combining the total rows affected.
+func (b InsertBuilder) BatchSize(n int) InsertBuilder {
+	b.data = b.data.BatchSize(n)
+	return b
+}
+
 func (b InsertBuilder) OnConflict(clause string) InsertBuilder {
 	b.data = b.data.Suffix(b.ec.conflictKeyword() + " " + clause)
 	return b
@@ -42,6 +50,33 @@ func (b InsertBuilder) Returning(cols ...string) InsertBuilder {
 }
 
 func (b InsertBuilder) Exec(ctx context.Context) (int64, error) {
+	bs := b.data.batchSize
+
+	// No batching or not enough rows — execute as one statement.
+	if bs <= 0 || len(b.data.values) <= bs {
+		return b.execSingle(ctx)
+	}
+
+	// Batch: split values into chunks.
+	var total int64
+	all := b.data.values
+	for i := 0; i < len(all); i += bs {
+		end := i + bs
+		if end > len(all) {
+			end = len(all)
+		}
+		chunk := b
+		chunk.data.values = all[i:end]
+		n, err := chunk.execSingle(ctx)
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+func (b InsertBuilder) execSingle(ctx context.Context) (int64, error) {
 	query, args, err := b.ToSQL()
 	if err != nil {
 		return 0, fmt.Errorf("insert.Exec build: %w", err)

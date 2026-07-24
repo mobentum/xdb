@@ -50,10 +50,11 @@ func (ec execContext) log(ctx context.Context, op, query string, args []any) {
 }
 
 func (ec execContext) wrapErr(op string, err error, query string, args []any) error {
+	translated := translateError(err)
 	if ec.errfn != nil {
-		return ec.errfn(op, err, query, args)
+		return ec.errfn(op, translated, query, args)
 	}
-	return fmt.Errorf("%s: %w", op, err)
+	return fmt.Errorf("%s: %w", op, translated)
 }
 
 func (ec execContext) supportsReturning() bool {

@@ -316,6 +316,34 @@ func TestDeleteBuilder_WhereIf_False(t *testing.T) {
 	assert.Empty(t, args)
 }
 
+func TestInsertBuilder_BatchSize(t *testing.T) {
+	ib := InsertBuilder{ec: execContext{pf: dollarPlaceholder}, data: insertData{
+		table:   "users",
+		columns: []string{"id", "name"},
+		values:  [][]any{{"1", "A"}, {"2", "B"}, {"3", "C"}, {"4", "D"}, {"5", "E"}},
+	}}
+	sql, args, err := ib.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "($1,$2), ($3,$4), ($5,$6), ($7,$8), ($9,$10)")
+	assert.Len(t, args, 10)
+
+	// BatchSize changes behavior in Exec, not ToSQL
+	ib2 := ib.BatchSize(2)
+	assert.Equal(t, 2, ib2.data.batchSize)
+}
+
+func TestInsertBuilder_BatchSize_Zero(t *testing.T) {
+	ib := InsertBuilder{ec: execContext{pf: dollarPlaceholder}, data: insertData{
+		table:     "users",
+		columns:   []string{"id"},
+		values:    [][]any{{"1"}, {"2"}},
+		batchSize: 0,
+	}}
+	sql, _, err := ib.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "($1), ($2)")
+}
+
 func TestInsertBuilder_OnConflict_MySQL(t *testing.T) {
 	ib := InsertBuilder{
 		ec:   execContext{driverName: "mysql", pf: questionPlaceholder},

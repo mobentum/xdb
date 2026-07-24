@@ -2,6 +2,7 @@ package xdb
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -117,6 +118,54 @@ func TestQueryError_As(t *testing.T) {
 	var target *QueryError
 	assert.True(t, errors.As(err, &target))
 	assert.Equal(t, err, target)
+}
+
+func TestTranslateError_DuplicateKey_Postgres(t *testing.T) {
+	err := translateError(fmt.Errorf("pq: duplicate key value violates unique constraint \"users_pkey\""))
+	assert.ErrorIs(t, err, ErrDuplicateKey)
+}
+
+func TestTranslateError_DuplicateKey_MySQL(t *testing.T) {
+	err := translateError(fmt.Errorf("Error 1062: Duplicate entry 'alice@x.com' for key 'users.email'"))
+	assert.ErrorIs(t, err, ErrDuplicateKey)
+}
+
+func TestTranslateError_DuplicateKey_SQLite(t *testing.T) {
+	err := translateError(fmt.Errorf("UNIQUE constraint failed: users.email"))
+	assert.ErrorIs(t, err, ErrDuplicateKey)
+}
+
+func TestTranslateError_ForeignKey_Postgres(t *testing.T) {
+	err := translateError(fmt.Errorf("pq: insert or update on table \"orders\" violates foreign key constraint \"orders_user_id_fkey\""))
+	assert.ErrorIs(t, err, ErrForeignKeyViolation)
+}
+
+func TestTranslateError_ForeignKey_SQLite(t *testing.T) {
+	err := translateError(fmt.Errorf("FOREIGN KEY constraint failed"))
+	assert.ErrorIs(t, err, ErrForeignKeyViolation)
+}
+
+func TestTranslateError_Serialization(t *testing.T) {
+	err := translateError(fmt.Errorf("pq: could not serialize access due to concurrent update"))
+	assert.ErrorIs(t, err, ErrSerialization)
+}
+
+func TestTranslateError_Unknown(t *testing.T) {
+	orig := fmt.Errorf("some random error")
+	err := translateError(orig)
+	assert.Same(t, orig, err)
+}
+
+func TestTranslateError_Nil(t *testing.T) {
+	assert.Nil(t, translateError(nil))
+}
+
+func TestTranslateError_IsAccessibleThroughQueryError(t *testing.T) {
+	// Simulate what happens in execContext.wrapErr
+	inner := fmt.Errorf("pq: duplicate key value violates unique constraint")
+	translated := translateError(inner)
+	qe := &QueryError{Op: "test", SQL: "", Args: nil, Err: translated}
+	assert.ErrorIs(t, qe, ErrDuplicateKey)
 }
 
 func TestQueryError_EmptyOp(t *testing.T) {

@@ -353,11 +353,12 @@ func (d selectData) renderCore(pf placeholderFormat) (string, []any, error) {
 // ─────────────────────────────────────────────────────────────
 
 type insertData struct {
-	table    string
-	columns  []string
-	values   [][]any
-	setMap   map[string]any
-	suffixes []suffixClause
+	table     string
+	columns   []string
+	values    [][]any
+	setMap    map[string]any
+	suffixes  []suffixClause
+	batchSize int // 0 = no batching
 }
 
 func (d insertData) Columns(cols ...string) insertData {
@@ -377,6 +378,11 @@ func (d insertData) SetMap(m map[string]any) insertData {
 
 func (d insertData) Suffix(sql string, args ...any) insertData {
 	d.suffixes = append(d.suffixes, suffixClause{sql: sql, args: args})
+	return d
+}
+
+func (d insertData) BatchSize(n int) insertData {
+	d.batchSize = n
 	return d
 }
 
