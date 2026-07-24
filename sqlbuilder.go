@@ -2,6 +2,7 @@ package xdb
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -392,8 +393,14 @@ func (d insertData) ToSQL(pf placeholderFormat) (string, []any, error) {
 
 	if d.setMap != nil {
 		cols = make([]string, 0, len(d.setMap))
+		keys := make([]string, 0, len(d.setMap))
+		for k := range d.setMap {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 		var row []any
-		for col, val := range d.setMap {
+		for _, col := range keys {
+			val := d.setMap[col]
 			cols = append(cols, col)
 			if row == nil {
 				row = make([]any, 0, len(d.setMap))
