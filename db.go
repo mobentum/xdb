@@ -39,6 +39,7 @@ type execContext struct {
 	ext        queryExecutor
 	pf         placeholderFormat
 	driverName string // "postgres", "mysql", "sqlite3"
+	dialect    Dialect
 	logfn      func(ctx context.Context, op, query string, args []any)
 	errfn      func(op string, err error, query string, args []any) error
 }
@@ -58,7 +59,7 @@ func (ec execContext) wrapErr(op string, err error, query string, args []any) er
 }
 
 func (ec execContext) supportsReturning() bool {
-	return ec.driverName == "postgres" || ec.driverName == "pgx"
+	return ec.dialect.SupportsReturning()
 }
 
 func (ec execContext) conflictKeyword() string {
@@ -96,6 +97,7 @@ func (d *DB) ec() execContext {
 		ext:        ext,
 		pf:         d.pf,
 		driverName: d.dialect.DriverName(),
+		dialect:    d.dialect,
 		logfn:      d.logQuery,
 		errfn:      d.wrapErr,
 	}

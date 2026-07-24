@@ -50,7 +50,7 @@ type sqliteDialect struct{}
 
 func (sqliteDialect) Placeholder() placeholderFormat  { return questionPlaceholder }
 func (sqliteDialect) DriverName() string                { return "sqlite3" }
-func (sqliteDialect) SupportsReturning() bool           { return false }
+func (sqliteDialect) SupportsReturning() bool           { return true }
 func (sqliteDialect) SupportsOnConflict() bool          { return false }
 func (sqliteDialect) ILike(col, pattern string) Predicate {
 	return iLikePred{col: col, pattern: pattern}

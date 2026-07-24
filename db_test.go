@@ -175,11 +175,11 @@ func TestExecContext_wrapErr_NoErrFn(t *testing.T) {
 }
 
 func TestExecContext_supportsReturning(t *testing.T) {
-	assert.True(t, (execContext{driverName: "postgres"}).supportsReturning())
-	assert.True(t, (execContext{driverName: "pgx"}).supportsReturning())
-	assert.False(t, (execContext{driverName: "mysql"}).supportsReturning())
-	assert.False(t, (execContext{driverName: "sqlite3"}).supportsReturning())
-	assert.False(t, (execContext{driverName: ""}).supportsReturning())
+	assert.True(t, (execContext{driverName: "postgres", dialect: resolveDialect("postgres")}).supportsReturning())
+	assert.True(t, (execContext{driverName: "pgx", dialect: resolveDialect("pgx")}).supportsReturning())
+	assert.False(t, (execContext{driverName: "mysql", dialect: resolveDialect("mysql")}).supportsReturning())
+	assert.True(t, (execContext{driverName: "sqlite3", dialect: resolveDialect("sqlite3")}).supportsReturning())
+	assert.True(t, (execContext{driverName: "", dialect: resolveDialect("")}).supportsReturning())
 }
 
 func TestExecContext_log(t *testing.T) {

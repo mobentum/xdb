@@ -35,7 +35,7 @@ func TestResolveDialect_MariaDB(t *testing.T) {
 func TestResolveDialect_SQLite(t *testing.T) {
 	d := resolveDialect("sqlite3")
 	assert.Equal(t, "sqlite3", d.DriverName())
-	assert.False(t, d.SupportsReturning())
+	assert.True(t, d.SupportsReturning())
 	assert.False(t, d.SupportsOnConflict())
 	assert.Equal(t, `"users"`, d.QuoteIdent("users"))
 }
