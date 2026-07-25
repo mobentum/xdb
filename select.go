@@ -164,12 +164,7 @@ func (b SelectBuilder) RemoveOffset() SelectBuilder {
 
 // ToSQL returns the generated SQL string and bound arguments.
 func (b SelectBuilder) ToSQL() (string, []any, error) {
-	pf := questionPlaceholder
-	if b.ec.pf != nil {
-		pf = b.ec.pf
-	}
-
-	mainSQL, mainArgs, err := b.data.ToSQL(pf)
+	mainSQL, mainArgs, err := b.data.ToSQL(b.ec.placeholder())
 	if err != nil {
 		return "", nil, err
 	}

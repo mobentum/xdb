@@ -44,6 +44,13 @@ type execContext struct {
 	errfn      func(op string, err error, query string, args []any) error
 }
 
+func (ec execContext) placeholder() placeholderFormat {
+	if ec.pf != nil {
+		return ec.pf
+	}
+	return questionPlaceholder
+}
+
 func (ec execContext) log(ctx context.Context, op, query string, args []any) {
 	if ec.logfn != nil {
 		ec.logfn(ctx, op, query, args)

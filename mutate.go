@@ -120,11 +120,7 @@ func (b InsertBuilder) One(ctx context.Context, dest any) error {
 }
 
 func (b InsertBuilder) ToSQL() (string, []any, error) {
-	pf := questionPlaceholder
-	if b.ec.pf != nil {
-		pf = b.ec.pf
-	}
-	return b.data.ToSQL(pf)
+	return b.data.ToSQL(b.ec.placeholder())
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -228,11 +224,7 @@ func (b UpdateBuilder) One(ctx context.Context, dest any) error {
 }
 
 func (b UpdateBuilder) ToSQL() (string, []any, error) {
-	pf := questionPlaceholder
-	if b.ec.pf != nil {
-		pf = b.ec.pf
-	}
-	return b.data.ToSQL(pf)
+	return b.data.ToSQL(b.ec.placeholder())
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -297,9 +289,5 @@ func (b DeleteBuilder) ExecMustAffect(ctx context.Context) error {
 }
 
 func (b DeleteBuilder) ToSQL() (string, []any, error) {
-	pf := questionPlaceholder
-	if b.ec.pf != nil {
-		pf = b.ec.pf
-	}
-	return b.data.ToSQL(pf)
+	return b.data.ToSQL(b.ec.placeholder())
 }

@@ -145,89 +145,20 @@ func (d selectData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	var buf strings.Builder
 	var args []any
 
-	// Prefix (WITH clauses etc.)
 	for _, p := range d.prefixes {
 		buf.WriteString(p.sql)
 		buf.WriteString(" ")
 		args = append(args, p.args...)
 	}
 
-	buf.WriteString("SELECT ")
-
-	if len(d.columns) == 0 {
-		buf.WriteString("*")
-	} else {
-		buf.WriteString(strings.Join(d.columns, ", "))
+	core, coreArgs, err := d.renderCore(pf)
+	if err != nil {
+		return "", nil, err
 	}
+	buf.WriteString(core)
+	args = append(args, coreArgs...)
 
-	if d.fromSubquery != nil {
-		buf.WriteString(" FROM (")
-		buf.WriteString(d.fromSubquery.sql)
-		buf.WriteString(") AS ")
-		buf.WriteString(d.fromSubquery.alias)
-		args = append(args, d.fromSubquery.args...)
-	} else if d.from != "" {
-		buf.WriteString(" FROM ")
-		buf.WriteString(d.from)
-	}
-
-	for _, j := range d.joins {
-		buf.WriteString(" ")
-		buf.WriteString(j.joinType)
-		buf.WriteString(" ")
-		buf.WriteString(j.expr)
-	}
-
-	if len(d.wherePreds) > 0 {
-		buf.WriteString(" WHERE ")
-		for i, pred := range d.wherePreds {
-			if i > 0 {
-				buf.WriteString(" AND ")
-			}
-			sql, predArgs, err := pred.ToSQL()
-			if err != nil {
-				return "", nil, fmt.Errorf("selectData.Where: %w", err)
-			}
-			buf.WriteString(sql)
-			args = append(args, predArgs...)
-		}
-	}
-
-	if len(d.groupBy) > 0 {
-		buf.WriteString(" GROUP BY ")
-		buf.WriteString(strings.Join(d.groupBy, ", "))
-	}
-
-	if d.having != nil {
-		sql, havingArgs, err := d.having.ToSQL()
-		if err != nil {
-			return "", nil, fmt.Errorf("selectData.Having: %w", err)
-		}
-		buf.WriteString(" HAVING ")
-		buf.WriteString(sql)
-		args = append(args, havingArgs...)
-	}
-
-	if len(d.orderBy) > 0 {
-		buf.WriteString(" ORDER BY ")
-		buf.WriteString(strings.Join(d.orderBy, ", "))
-	}
-
-	if d.limit != nil {
-		buf.WriteString(" LIMIT ")
-		buf.WriteString(strconv.FormatUint(*d.limit, 10))
-	}
-
-	if d.offset != nil {
-		buf.WriteString(" OFFSET ")
-		buf.WriteString(strconv.FormatUint(*d.offset, 10))
-	}
-
-	for _, s := range d.suffixes {
-		buf.WriteString(" ")
-		buf.WriteString(s.sql)
-		args = append(args, s.args...)
-	}
+	writeOrderLimitOffsetSuffix(&buf, &args, d.orderBy, d.limit, d.offset, d.suffixes, " ")
 
 	sql := pf(buf.String())
 	return sql, args, nil
@@ -237,7 +168,6 @@ func (d selectData) toSQLUnion(pf placeholderFormat) (string, []any, error) {
 	var buf strings.Builder
 	var args []any
 
-	// Render the main SELECT (without ORDER BY/LIMIT/OFFSET/SUFFIX — those belong to the union result)
 	mainSQL, mainArgs, err := d.renderCore(pf)
 	if err != nil {
 		return "", nil, err
@@ -259,30 +189,33 @@ func (d selectData) toSQLUnion(pf placeholderFormat) (string, []any, error) {
 		args = append(args, childArgs...)
 	}
 
-	// ORDER BY at union level
-	if len(d.orderBy) > 0 {
-		buf.WriteString("\nORDER BY ")
-		buf.WriteString(strings.Join(d.orderBy, ", "))
-	}
-
-	if d.limit != nil {
-		buf.WriteString("\nLIMIT ")
-		buf.WriteString(strconv.FormatUint(*d.limit, 10))
-	}
-
-	if d.offset != nil {
-		buf.WriteString("\nOFFSET ")
-		buf.WriteString(strconv.FormatUint(*d.offset, 10))
-	}
-
-	for _, s := range d.suffixes {
-		buf.WriteString(" ")
-		buf.WriteString(s.sql)
-		args = append(args, s.args...)
-	}
+	writeOrderLimitOffsetSuffix(&buf, &args, d.orderBy, d.limit, d.offset, d.suffixes, "\n")
 
 	sql := pf(buf.String())
 	return sql, append(mainArgs, args...), nil
+}
+
+func writeOrderLimitOffsetSuffix(buf *strings.Builder, args *[]any, orderBy []string, limit *uint64, offset *uint64, suffixes []suffixClause, sep string) {
+	if len(orderBy) > 0 {
+		buf.WriteString(sep)
+		buf.WriteString("ORDER BY ")
+		buf.WriteString(strings.Join(orderBy, ", "))
+	}
+	if limit != nil {
+		buf.WriteString(sep)
+		buf.WriteString("LIMIT ")
+		buf.WriteString(strconv.FormatUint(*limit, 10))
+	}
+	if offset != nil {
+		buf.WriteString(sep)
+		buf.WriteString("OFFSET ")
+		buf.WriteString(strconv.FormatUint(*offset, 10))
+	}
+	for _, s := range suffixes {
+		buf.WriteString(" ")
+		buf.WriteString(s.sql)
+		*args = append(*args, s.args...)
+	}
 }
 
 // renderCore renders SELECT columns FROM table JOIN … WHERE … GROUP BY … HAVING …
@@ -570,21 +503,7 @@ func (d updateData) ToSQL(pf placeholderFormat) (string, []any, error) {
 		}
 	}
 
-	if len(d.orderBy) > 0 {
-		buf.WriteString(" ORDER BY ")
-		buf.WriteString(strings.Join(d.orderBy, ", "))
-	}
-
-	if d.limit != nil {
-		buf.WriteString(" LIMIT ")
-		buf.WriteString(strconv.FormatUint(*d.limit, 10))
-	}
-
-	for _, s := range d.suffixes {
-		buf.WriteString(" ")
-		buf.WriteString(s.sql)
-		args = append(args, s.args...)
-	}
+	writeOrderLimitOffsetSuffix(&buf, &args, d.orderBy, d.limit, nil, d.suffixes, " ")
 
 	sql := pf(buf.String())
 	return sql, args, nil
@@ -749,21 +668,7 @@ func (d deleteData) ToSQL(pf placeholderFormat) (string, []any, error) {
 		}
 	}
 
-	if len(d.orderBy) > 0 {
-		buf.WriteString(" ORDER BY ")
-		buf.WriteString(strings.Join(d.orderBy, ", "))
-	}
-
-	if d.limit != nil {
-		buf.WriteString(" LIMIT ")
-		buf.WriteString(strconv.FormatUint(*d.limit, 10))
-	}
-
-	for _, s := range d.suffixes {
-		buf.WriteString(" ")
-		buf.WriteString(s.sql)
-		args = append(args, s.args...)
-	}
+	writeOrderLimitOffsetSuffix(&buf, &args, d.orderBy, d.limit, nil, d.suffixes, " ")
 
 	sql := pf(buf.String())
 	return sql, args, nil
