@@ -514,9 +514,12 @@ func (d updateData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	buf.WriteString("UPDATE ")
 	buf.WriteString(d.table)
 
-	if len(d.sets) > 0 {
-		buf.WriteString(" SET ")
-		for i, s := range d.sets {
+	if len(d.sets) == 0 {
+		return "", nil, fmt.Errorf("UPDATE %s has no SET clauses", d.table)
+	}
+
+	buf.WriteString(" SET ")
+	for i, s := range d.sets {
 			if i > 0 {
 				buf.WriteString(", ")
 			}
@@ -529,7 +532,6 @@ func (d updateData) ToSQL(pf placeholderFormat) (string, []any, error) {
 				buf.WriteString(s.col)
 				buf.WriteString(" = ?")
 				args = append(args, s.val)
-			}
 		}
 	}
 

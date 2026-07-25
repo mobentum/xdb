@@ -63,12 +63,16 @@ func appendTags(out []string, t reflect.Type) []string {
 }
 
 // columnValues returns column names and corresponding values from the struct v.
+// Returns nil, nil when v is not a struct or is nil.
 func columnValues(v any) ([]string, []any) {
 	if v == nil {
 		return nil, nil
 	}
 	rv := reflect.ValueOf(v)
 	for rv.Kind() == reflect.Ptr {
+		if rv.IsNil() {
+			return nil, nil
+		}
 		rv = rv.Elem()
 	}
 	if rv.Kind() != reflect.Struct {
@@ -141,8 +145,12 @@ func isZero(v any) bool {
 
 // Struct maps exported struct fields (tagged db:) to an INSERT row.
 // Fields without a db: tag, with db:"-", or unexported are skipped.
+// Returns the builder unchanged when v is not a struct or is nil.
 func (b InsertBuilder) Struct(v any) InsertBuilder {
 	cols, vals := columnValues(v)
+	if cols == nil {
+		return b
+	}
 	b.data.columns = cols
 	b.data.values = [][]any{vals}
 	b.data.setMap = nil
@@ -151,6 +159,8 @@ func (b InsertBuilder) Struct(v any) InsertBuilder {
 
 // StructSlice maps a slice of structs to a multi-row INSERT.
 // Columns are derived from the first element; each element becomes one row.
+// Returns the builder unchanged when the argument is not a slice, is empty,
+// or contains non-struct elements.
 func (b InsertBuilder) StructSlice(slice any) InsertBuilder {
 	rv := reflect.ValueOf(slice)
 	if rv.Kind() != reflect.Slice || rv.Len() == 0 {
@@ -158,6 +168,9 @@ func (b InsertBuilder) StructSlice(slice any) InsertBuilder {
 	}
 	first := rv.Index(0).Interface()
 	cols, _ := columnValues(first)
+	if cols == nil {
+		return b
+	}
 	vals := make([][]any, rv.Len())
 	for i := 0; i < rv.Len(); i++ {
 		_, row := columnValues(rv.Index(i).Interface())
@@ -173,8 +186,12 @@ func (b InsertBuilder) StructSlice(slice any) InsertBuilder {
 
 // Struct maps exported struct fields (tagged db:) to SET clauses.
 // Zero-value fields are excluded for partial updates.
+// Returns the builder unchanged when v is not a struct or is nil.
 func (b UpdateBuilder) Struct(v any) UpdateBuilder {
 	cols, vals := columnValues(v)
+	if cols == nil {
+		return b
+	}
 	for i, col := range cols {
 		if !isZero(vals[i]) {
 			b.data = b.data.Set(col, vals[i])

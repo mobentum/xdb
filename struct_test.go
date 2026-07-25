@@ -270,7 +270,36 @@ func TestUpdateBuilder_Struct_AllZero(t *testing.T) {
 	ub := UpdateBuilder{ec: execContext{pf: dollarPlaceholder}}
 	v := structBasic{}
 	ub2 := ub.Struct(v).Where(Cond.Eq("id", "u1"))
-	sql, _, err := ub2.ToSQL()
-	require.NoError(t, err)
-	assert.NotContains(t, sql, "SET") // no SET clauses, all zero
+	_, _, err := ub2.ToSQL()
+	assert.ErrorContains(t, err, "no SET clauses")
+}
+
+func TestUpdateBuilder_Struct_Nil(t *testing.T) {
+	ub := UpdateBuilder{ec: execContext{pf: dollarPlaceholder}}
+	ub2 := ub.Struct(nil)
+	assert.Equal(t, 0, len(ub2.data.sets))
+}
+
+func TestUpdateBuilder_Struct_NonStruct(t *testing.T) {
+	ub := UpdateBuilder{ec: execContext{pf: dollarPlaceholder}}
+	ub2 := ub.Struct("not a struct")
+	assert.Equal(t, 0, len(ub2.data.sets))
+}
+
+func TestInsertBuilder_Struct_Nil(t *testing.T) {
+	ib := InsertBuilder{ec: execContext{pf: dollarPlaceholder}}
+	ib2 := ib.Struct(nil)
+	assert.Nil(t, ib2.data.columns)
+}
+
+func TestInsertBuilder_Struct_NonStruct(t *testing.T) {
+	ib := InsertBuilder{ec: execContext{pf: dollarPlaceholder}}
+	ib2 := ib.Struct(42)
+	assert.Nil(t, ib2.data.columns)
+}
+
+func TestInsertBuilder_StructSlice_NonStructElements(t *testing.T) {
+	ib := InsertBuilder{ec: execContext{pf: dollarPlaceholder}}
+	ib2 := ib.StructSlice([]string{"a", "b"})
+	assert.Nil(t, ib2.data.columns)
 }

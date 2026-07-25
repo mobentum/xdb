@@ -195,10 +195,9 @@ func TestUpdateData_ToSQL_OrderByLimit(t *testing.T) {
 	assert.Equal(t, []any{"archived"}, args)
 }
 
-func TestUpdateData_ToSQL_NoSets(t *testing.T) {
-	sql, _, err := updateData{table: "users"}.ToSQL(questionPlaceholder)
-	require.NoError(t, err)
-	assert.Equal(t, "UPDATE users", sql)
+func TestUpdateData_ToSQL_NoSets_ReturnsError(t *testing.T) {
+	_, _, err := updateData{table: "users"}.ToSQL(questionPlaceholder)
+	assert.ErrorContains(t, err, "no SET clauses")
 }
 
 func TestUpdateData_ToSQL_WhereError(t *testing.T) {

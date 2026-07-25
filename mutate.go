@@ -34,7 +34,11 @@ func (b InsertBuilder) SetMap(m map[string]any) InsertBuilder {
 // BatchSize sets the maximum number of rows per INSERT statement.
 // When set, Exec splits the rows into chunks and executes separate
 // INSERT statements, combining the total rows affected.
+// Negative values are clamped to 0 (no batching).
 func (b InsertBuilder) BatchSize(n int) InsertBuilder {
+	if n < 0 {
+		n = 0
+	}
 	b.data = b.data.BatchSize(n)
 	return b
 }
