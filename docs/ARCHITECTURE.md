@@ -26,12 +26,17 @@ xdb is a fluent, immutable SQL query builder for Go. It wraps `sqlx` for executi
 │  supportsReturning     │ │                                       │
 └───────┬───────────────┘ └─────┬─────────────────────────────────┘
         │                       │
-┌───────▼───────────────────────▼─────────────────────────────────┐
-│  predicate.go                  │  dialect.go                     │
-│  Predicate interface + 20+    │  Placeholder: $N or ?           │
-│  Cond builder + JSONB/array   │  ILike, SupportsReturning,      │
-│  operators + WindowBuilder    │  QuoteIdent                     │
-└───────┬───────────────────────┴─────────────────────────────────┘
+┌───────▼──────────────┐  ┌──────▼─────────────────────────────────┐
+│  struct.go            │  │  predicate.go                         │
+│  columnTags / values  │  │  Predicate interface + 20+           │
+│  Insert.Struct        │  │  Cond builder + JSONB/array          │
+│  Update.Struct        │  │  operators + WindowBuilder           │
+│  (db: tag reflection) │  ├──────────────────────────────────────┤
+└───────┬──────────────┘  │  dialect.go                            │
+        │                 │  Placeholder: $N or ?                  │
+        │                 │  ILike, SupportsReturning,             │
+        │                 │  QuoteIdent                            │
+        │                 └────────────────────────────────────────┘
         │
 ┌───────▼─────────────────────────────────────────────────────────┐
 │  Execution layer (db.go / select.go / mutate.go / tx.go)        │
@@ -42,7 +47,7 @@ xdb is a fluent, immutable SQL query builder for Go. It wraps `sqlx` for executi
 
 ## Layers
 
-### 1. Public API (`db.go`, `select.go`, `mutate.go`, `tx.go`, `lock.go`, `cte.go`, `page.go`, `migrate.go`)
+### 1. Public API (`db.go`, `select.go`, `mutate.go`, `tx.go`, `lock.go`, `cte.go`, `page.go`, `migrate.go`, `struct.go`)
 
 Entry points for users. Each builder type uses value receivers for **immutability** — every method returns a new copy, enabling safe fork-and-extend patterns.
 

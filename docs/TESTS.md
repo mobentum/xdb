@@ -8,9 +8,9 @@ xdb has three test tiers, each with a different dependency profile.
 go test ./... -count=1
 ```
 
-- **294 tests** (no build tag)
+- **329 tests** (no build tag)
 - No external dependencies
-- Test the builder chain methods, predicate rendering, placeholder formatting, immutability, error wrapping, window functions, UNION/INTERSECT/EXCEPT, and JSONB/array operators
+- Test the builder chain methods, predicate rendering, placeholder formatting, immutability, error wrapping, window functions, UNION/INTERSECT/EXCEPT, JSONB/array operators, and **struct reflection** (db: tag extraction, Insert.Struct, Update.Struct, auto-columns in Select)
 - Run on every `make test`
 
 ## Tier 2: sqlmock integration tests
@@ -65,12 +65,12 @@ Current: **86.8%** statement coverage.
 
 | Package | Files | Coverage |
 |---|---|---|
-| Root (xdb) | predicate.go, sqlbuilder.go, db.go, select.go, mutate.go, tx.go, lock.go, cte.go, page.go, migrate.go, errors.go, dialect.go | 86.8% |
+| Root (xdb) | predicate.go, sqlbuilder.go, struct.go, db.go, select.go, mutate.go, tx.go, lock.go, cte.go, page.go, migrate.go, errors.go, dialect.go | 86.8% |
 
 Remaining uncovered lines are real-DB-only (`New`, `Ping`, `Migrate*`) or intentionally unexported (`forKeyShare`).
 
 ## Example functions
 
-`example_test.go` contains **55 Example functions** that are compiled and verified by `go test`. They demonstrate every major API surface using `xdb.Wrap(&sqlx.DB{})` (no real connection needed) and verify the generated SQL and args match expected output.
+`example_test.go` contains **59 Example functions** that are compiled and verified by `go test`. They demonstrate every major API surface using `xdb.Wrap(&sqlx.DB{})` (no real connection needed) and verify the generated SQL and args match expected output.
 
 These examples also appear in the `go doc` output and on `pkg.go.dev`.
