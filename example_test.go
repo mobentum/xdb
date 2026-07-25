@@ -944,6 +944,77 @@ func Example_exec_batch_size() {
 	// batch size: 3
 }
 
+// ─────────────────────────────────────────────────────────────
+// Suite 19: Struct reflection
+// ─────────────────────────────────────────────────────────────
+
+func Example_insert_struct() {
+	db := exampleDB()
+	type User struct {
+		ID    string `db:"id"`
+		Name  string `db:"name"`
+		Email string `db:"email"`
+	}
+	sql, args, _ := db.Insert("users").Struct(User{
+		ID: "u1", Name: "Alice", Email: "a@x.com",
+	}).ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// INSERT INTO users (id,name,email) VALUES ($1,$2,$3)
+	// [u1 Alice a@x.com]
+}
+
+func Example_insert_struct_slice() {
+	db := exampleDB()
+	type User struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	users := []User{
+		{ID: "u1", Name: "Alice"},
+		{ID: "u2", Name: "Bob"},
+	}
+	sql, args, _ := db.Insert("users").StructSlice(users).ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// INSERT INTO users (id,name) VALUES ($1,$2), ($3,$4)
+	// [u1 Alice u2 Bob]
+}
+
+func Example_update_struct() {
+	db := exampleDB()
+	type User struct {
+		ID    string `db:"id"`
+		Name  string `db:"name"`
+		Email string `db:"email"`
+	}
+	// Zero-value fields (empty string) are excluded for partial update.
+	sql, args, _ := db.Update("users").Struct(User{
+		ID: "u1", Name: "Alice Updated", Email: "",
+	}).Where(xdb.Cond.Eq("id", "u1")).ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// UPDATE users SET id = $1, name = $2 WHERE id = $3
+	// [u1 Alice Updated u1]
+}
+
+func Example_select_empty() {
+	db := exampleDB()
+	type User struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	// Select() with no columns renders SELECT *.
+	// One/All auto-detect columns from the dest struct's db: tags.
+	sql, _, _ := db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")).ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// SELECT * FROM users WHERE id = $1
+}
+
 func Example_paginate_with_count() {
 	// PaginateWithCount executes a single query with COUNT(*) OVER()
 	// instead of two separate queries (COUNT + data).

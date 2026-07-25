@@ -3,6 +3,7 @@ package xdb
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -180,7 +181,11 @@ func (b SelectBuilder) ToSQL() (string, []any, error) {
 // ── Execution methods ────────────────────────────────────────
 
 // One executes the query and scans a single row into dest.
+// When no columns have been selected, they are inferred from dest's db: tags.
 func (b SelectBuilder) One(ctx context.Context, dest any) error {
+	if len(b.data.columns) == 0 {
+		b.data.columns = columnTags(dest)
+	}
 	query, args, err := b.ToSQL()
 	if err != nil {
 		return fmt.Errorf("select.One build: %w", err)
@@ -196,7 +201,18 @@ func (b SelectBuilder) One(ctx context.Context, dest any) error {
 }
 
 // All executes the query and scans all rows into dest.
+// When no columns have been selected, they are inferred from dest's db: tags.
 func (b SelectBuilder) All(ctx context.Context, dest any) error {
+	if len(b.data.columns) == 0 {
+		typ := reflect.TypeOf(dest)
+		for typ.Kind() == reflect.Ptr {
+			typ = typ.Elem()
+		}
+		if typ.Kind() == reflect.Slice {
+			typ = typ.Elem()
+		}
+		b.data.columns = columnTagsType(typ)
+	}
 	query, args, err := b.ToSQL()
 	if err != nil {
 		return fmt.Errorf("select.All build: %w", err)
