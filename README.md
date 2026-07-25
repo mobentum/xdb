@@ -114,6 +114,8 @@ db.Select().From("users").Where(Cond.Eq("id", "u1")).One(ctx, &u)
 
 ### Tag rules
 
+Consistent with `sqlx`/`gorm` conventions.
+
 | Tag / state | Behaviour |
 |---|---|
 | `db:"col"` | Column included |
