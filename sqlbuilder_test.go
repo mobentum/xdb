@@ -238,7 +238,7 @@ func TestDeleteData_ToSQL_OrderByLimit(t *testing.T) {
 
 func TestDeleteData_ToSQL_NoWhere_ReturnsError(t *testing.T) {
 	_, _, err := deleteData{table: "logs"}.ToSQL(questionPlaceholder)
-	assert.ErrorContains(t, err, "missing WHERE clause")
+	assert.ErrorIs(t, err, ErrMissingWhereClause)
 }
 
 func TestDeleteData_ToSQL_Suffix(t *testing.T) {

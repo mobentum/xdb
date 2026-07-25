@@ -489,7 +489,7 @@ func (d updateData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	}
 
 	if len(d.wherePreds) == 0 {
-		return "", nil, fmt.Errorf("UPDATE %s: missing WHERE clause", d.table)
+		return "", nil, fmt.Errorf("UPDATE %s: %w", d.table, ErrMissingWhereClause)
 	}
 
 	buf.WriteString(" WHERE ")
@@ -656,7 +656,7 @@ func (d deleteData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	buf.WriteString(d.table)
 
 	if len(d.wherePreds) == 0 {
-		return "", nil, fmt.Errorf("DELETE FROM %s: missing WHERE clause", d.table)
+		return "", nil, fmt.Errorf("DELETE FROM %s: %w", d.table, ErrMissingWhereClause)
 	}
 
 	buf.WriteString(" WHERE ")
