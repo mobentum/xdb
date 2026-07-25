@@ -65,6 +65,64 @@ No ORM, no reflection-based cloning, no implicit database driver imports.
 - **Dialect-aware** — PostgreSQL (`$N`), MySQL/SQLite (`?`), `ON CONFLICT` vs `ON DUPLICATE KEY`.
 - **Observability** — errors include SQL and args via `QueryError`; optional `slog` logging; driver errors translated to sentinels.
 
+## Struct reflection
+
+xdb can derive columns and values from your struct's `db:` tags — the same tags used by `sqlx` for struct scanning.
+
+### INSERT from struct
+
+```go
+type User struct {
+    ID    string `db:"id"`
+    Name  string `db:"name"`
+    Email string `db:"email"`
+}
+
+user := User{ID: "u1", Name: "Alice", Email: "a@x.com"}
+db.Insert("users").Struct(&user).Exec(ctx)
+// → INSERT INTO users (id,name,email) VALUES ($1,$2,$3)
+```
+
+### Batch INSERT from slice
+
+```go
+users := []User{{ID: "u1", Name: "Alice"}, {ID: "u2", Name: "Bob"}}
+db.Insert("users").StructSlice(users).Exec(ctx)
+// → INSERT INTO users (id,name) VALUES ($1,$2), ($3,$4)
+```
+
+### Partial UPDATE from struct
+
+Zero-value fields are excluded so you can pass a partial struct safely:
+
+```go
+db.Update("users").Struct(User{ID: "u1", Name: "New Name"}).
+    Where(Cond.Eq("id", "u1")).Exec(ctx)
+// → UPDATE users SET id = $1, name = $2 WHERE id = $3
+//   email is "" → zero → excluded
+```
+
+### Auto-columns in SELECT
+
+When you call `Select()` without columns, `One`/`All` infer them from the destination struct:
+
+```go
+var u User   // has db:"id, name, email" tags
+db.Select().From("users").Where(Cond.Eq("id", "u1")).One(ctx, &u)
+// → SELECT id, name, email FROM users WHERE id = $1
+```
+
+### Tag rules
+
+| Tag / state | Behaviour |
+|---|---|
+| `db:"col"` | Column included |
+| `db:"-"` | Column skipped |
+| No `db:` tag | Column skipped |
+| Unexported field | Column skipped |
+| Embedded struct | Recurse (multi-level support) |
+| `sql.Scanner` types | Treated as leaf (not recursed) |
+
 ## Quick reference
 
 ```go
