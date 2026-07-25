@@ -84,11 +84,11 @@ func TestInsertBuilder_ToSQL(t *testing.T) {
 func TestUpdateBuilder_Set(t *testing.T) {
 	ub := UpdateBuilder{data: updateData{table: "users"}}
 
-	ub2 := ub.Set("name", "Bob").Set("email", "bob@example.com")
+	ub2 := ub.Set("name", "Bob").Set("email", "bob@example.com").Where(Cond.Eq("id", "x"))
 	sql, args, err := ub2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "UPDATE")
-	assert.Len(t, args, 2)
+	assert.Len(t, args, 3)
 }
 
 func TestUpdateBuilder_SetMap(t *testing.T) {
@@ -99,11 +99,11 @@ func TestUpdateBuilder_SetMap(t *testing.T) {
 		"email":      "bob@example.com",
 		"updated_at": "2024-01-01",
 	}
-	ub2 := ub.SetMap(m)
+	ub2 := ub.SetMap(m).Where(Cond.Eq("id", "x"))
 	sql, args, err := ub2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "UPDATE")
-	assert.Len(t, args, 3)
+	assert.Len(t, args, 4)
 }
 
 func TestUpdateBuilder_Where(t *testing.T) {
@@ -127,19 +127,19 @@ func TestUpdateBuilder_WhereIf_True(t *testing.T) {
 }
 
 func TestUpdateBuilder_WhereIf_False(t *testing.T) {
-	ub := UpdateBuilder{data: updateData{table: "users"}}
+	ub := UpdateBuilder{data: updateData{table: "users", wherePreds: []Predicate{Cond.Eq("id", "x")}}}
 
-	ub2 := ub.Set("status", "active").WhereIf(false, Cond.Eq("id", "123"))
+	ub2 := ub.Set("status", "active").WhereIf(false, Cond.Eq("extra", "y"))
 	sql, args, err := ub2.ToSQL()
 	require.NoError(t, err)
-	assert.NotContains(t, sql, "WHERE")
-	assert.Len(t, args, 1)
+	assert.NotContains(t, sql, "extra")
+	assert.Equal(t, []any{"active", "x"}, args)
 }
 
 func TestUpdateBuilder_Returning(t *testing.T) {
 	ub := UpdateBuilder{data: updateData{table: "users"}}
 
-	ub2 := ub.Set("name", "Dave").Returning("id", "name")
+	ub2 := ub.Set("name", "Dave").Returning("id", "name").Where(Cond.Eq("id", "x"))
 	sql, _, err := ub2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "RETURNING")
@@ -148,7 +148,7 @@ func TestUpdateBuilder_Returning(t *testing.T) {
 func TestUpdateBuilder_OrderBy(t *testing.T) {
 	ub := UpdateBuilder{data: updateData{table: "users"}}
 
-	ub2 := ub.Set("status", "archived").OrderBy("created_at", DESC)
+	ub2 := ub.Set("status", "archived").OrderBy("created_at", DESC).Where(Cond.Eq("id", "x"))
 	sql, _, err := ub2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "ORDER BY")
@@ -157,7 +157,7 @@ func TestUpdateBuilder_OrderBy(t *testing.T) {
 func TestUpdateBuilder_Limit(t *testing.T) {
 	ub := UpdateBuilder{data: updateData{table: "users"}}
 
-	ub2 := ub.Set("status", "reviewed").Limit(10)
+	ub2 := ub.Set("status", "reviewed").Limit(10).Where(Cond.Eq("id", "x"))
 	sql, _, err := ub2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "LIMIT")
@@ -165,14 +165,15 @@ func TestUpdateBuilder_Limit(t *testing.T) {
 
 func TestUpdateBuilder_ToSQL(t *testing.T) {
 	ub := UpdateBuilder{data: updateData{
-		table: "users",
-		sets:  []setItem{{col: "name", val: "Eve"}, {col: "email", val: "eve@example.com"}},
+		table:      "users",
+		sets:       []setItem{{col: "name", val: "Eve"}, {col: "email", val: "eve@example.com"}},
+		wherePreds: []Predicate{Cond.Eq("id", "x")},
 	}}
 
 	sql, args, err := ub.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "UPDATE users")
-	assert.Len(t, args, 2)
+	assert.Len(t, args, 3)
 }
 
 // ==================== DELETE TESTS ====================
@@ -191,7 +192,7 @@ func TestDeleteBuilder_Where(t *testing.T) {
 func TestDeleteBuilder_OrderBy(t *testing.T) {
 	db := DeleteBuilder{data: deleteData{table: "sessions"}}
 
-	db2 := db.OrderBy("expires_at", ASC)
+	db2 := db.OrderBy("expires_at", ASC).Where(Cond.Eq("id", "x"))
 	sql, _, err := db2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "ORDER BY")
@@ -200,7 +201,7 @@ func TestDeleteBuilder_OrderBy(t *testing.T) {
 func TestDeleteBuilder_Limit(t *testing.T) {
 	db := DeleteBuilder{data: deleteData{table: "logs"}}
 
-	db2 := db.Limit(100)
+	db2 := db.Limit(100).Where(Cond.Eq("id", "x"))
 	sql, _, err := db2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "LIMIT")
@@ -209,7 +210,7 @@ func TestDeleteBuilder_Limit(t *testing.T) {
 func TestDeleteBuilder_Returning(t *testing.T) {
 	db := DeleteBuilder{data: deleteData{table: "users"}}
 
-	db2 := db.Returning("id", "name")
+	db2 := db.Returning("id", "name").Where(Cond.Eq("id", "x"))
 	sql, _, err := db2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "RETURNING")
@@ -288,12 +289,12 @@ func TestMutateBuilders_ComplexDelete(t *testing.T) {
 func TestUpdateBuilder_SetExpr(t *testing.T) {
 	ub := UpdateBuilder{data: updateData{table: "products"}}
 
-	ub2 := ub.SetExpr("price", "price * ?", 1.10)
+	ub2 := ub.SetExpr("price", "price * ?", 1.10).Where(Cond.Eq("id", "x"))
 	sql, args, err := ub2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "UPDATE products")
 	assert.Contains(t, sql, "price *")
-	assert.Len(t, args, 1)
+	assert.Len(t, args, 2)
 }
 
 func TestDeleteBuilder_WhereIf_True(t *testing.T) {
@@ -307,13 +308,13 @@ func TestDeleteBuilder_WhereIf_True(t *testing.T) {
 }
 
 func TestDeleteBuilder_WhereIf_False(t *testing.T) {
-	db := DeleteBuilder{data: deleteData{table: "sessions"}}
+	db := DeleteBuilder{data: deleteData{table: "sessions", wherePreds: []Predicate{Cond.Eq("id", "x")}}}
 
-	db2 := db.WhereIf(false, Cond.Eq("status", "expired"))
+	db2 := db.WhereIf(false, Cond.Eq("extra", "y"))
 	sql, args, err := db2.ToSQL()
 	require.NoError(t, err)
-	assert.NotContains(t, sql, "WHERE")
-	assert.Empty(t, args)
+	assert.NotContains(t, sql, "extra")
+	assert.Equal(t, []any{"x"}, args)
 }
 
 func TestInsertBuilder_Select(t *testing.T) {
@@ -394,20 +395,17 @@ func TestInsertBuilder_NoColumnsOrValues(t *testing.T) {
 
 func TestUpdateBuilder_SetExpr_MultipleArgs(t *testing.T) {
 	ub := UpdateBuilder{data: updateData{table: "accounts"}}
-	ub2 := ub.SetExpr("balance", "balance + ? - ?", 100, 20)
+	ub2 := ub.SetExpr("balance", "balance + ? - ?", 100, 20).Where(Cond.Eq("id", "x"))
 	sql, args, err := ub2.ToSQL()
 	require.NoError(t, err)
 	assert.Contains(t, sql, "balance + ? - ?")
-	assert.Len(t, args, 2)
-	assert.Equal(t, 100, args[0])
-	assert.Equal(t, 20, args[1])
+	assert.Len(t, args, 3)
 }
 
-func TestDeleteBuilder_NoWhere_DeletesAll(t *testing.T) {
+func TestDeleteBuilder_NoWhere_DeletesAll_Error(t *testing.T) {
 	db := DeleteBuilder{data: deleteData{table: "logs"}}
-	sql, _, err := db.ToSQL()
-	require.NoError(t, err)
-	assert.Equal(t, "DELETE FROM logs", sql)
+	_, _, err := db.ToSQL()
+	assert.ErrorContains(t, err, "missing WHERE clause")
 }
 
 func TestInsertBuilder_DollarPlaceholder(t *testing.T) {

@@ -174,25 +174,27 @@ func TestUpdateData_ToSQL_Basic(t *testing.T) {
 
 func TestUpdateData_ToSQL_WithExpr(t *testing.T) {
 	sql, args, err := updateData{
-		table: "accounts",
-		sets:  []setItem{{col: "balance", expr: "balance + ?", args: []any{100}}},
+		table:      "accounts",
+		sets:       []setItem{{col: "balance", expr: "balance + ?", args: []any{100}}},
+		wherePreds: []Predicate{Cond.Eq("id", "x")},
 	}.ToSQL(dollarPlaceholder)
 	require.NoError(t, err)
 	assert.Contains(t, sql, "SET balance = balance + $1")
-	assert.Equal(t, []any{100}, args)
+	assert.Equal(t, []any{100, "x"}, args)
 }
 
 func TestUpdateData_ToSQL_OrderByLimit(t *testing.T) {
 	sql, args, err := updateData{
-		table:   "users",
-		sets:    []setItem{{col: "status", val: "archived"}},
-		orderBy: []string{"created_at DESC"},
-		limit:   uint64Ptr(10),
+		table:      "users",
+		sets:       []setItem{{col: "status", val: "archived"}},
+		wherePreds: []Predicate{Cond.Eq("id", "x")},
+		orderBy:    []string{"created_at DESC"},
+		limit:      uint64Ptr(10),
 	}.ToSQL(dollarPlaceholder)
 	require.NoError(t, err)
 	assert.Contains(t, sql, "ORDER BY created_at DESC")
 	assert.Contains(t, sql, "LIMIT 10")
-	assert.Equal(t, []any{"archived"}, args)
+	assert.Equal(t, []any{"archived", "x"}, args)
 }
 
 func TestUpdateData_ToSQL_NoSets_ReturnsError(t *testing.T) {
@@ -203,6 +205,7 @@ func TestUpdateData_ToSQL_NoSets_ReturnsError(t *testing.T) {
 func TestUpdateData_ToSQL_WhereError(t *testing.T) {
 	_, _, err := updateData{
 		table:      "t",
+		sets:       []setItem{{col: "a", val: 1}},
 		wherePreds: []Predicate{errPredicate{}},
 	}.ToSQL(questionPlaceholder)
 	assert.Error(t, err)
@@ -233,22 +236,22 @@ func TestDeleteData_ToSQL_OrderByLimit(t *testing.T) {
 	assert.Len(t, args, 1)
 }
 
-func TestDeleteData_ToSQL_NoWhere(t *testing.T) {
-	sql, _, err := deleteData{table: "logs"}.ToSQL(questionPlaceholder)
-	require.NoError(t, err)
-	assert.Equal(t, "DELETE FROM logs", sql)
+func TestDeleteData_ToSQL_NoWhere_ReturnsError(t *testing.T) {
+	_, _, err := deleteData{table: "logs"}.ToSQL(questionPlaceholder)
+	assert.ErrorContains(t, err, "missing WHERE clause")
 }
 
 func TestDeleteData_ToSQL_Suffix(t *testing.T) {
 	sql, args, err := deleteData{
-		table: "t",
+		table:      "t",
+		wherePreds: []Predicate{Cond.Eq("id", "x")},
 		suffixes: []suffixClause{
 			{sql: "RETURNING id"},
 		},
 	}.ToSQL(dollarPlaceholder)
 	require.NoError(t, err)
-	assert.Equal(t, "DELETE FROM t RETURNING id", sql)
-	assert.Empty(t, args)
+	assert.Contains(t, sql, "DELETE FROM t WHERE id = $1 RETURNING id")
+	assert.Equal(t, []any{"x"}, args)
 }
 
 func TestDeleteData_ToSQL_WhereError(t *testing.T) {

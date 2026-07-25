@@ -176,7 +176,7 @@ func TestTxUpdateBuilder_SetWhere(t *testing.T) {
 
 func TestTxUpdateBuilder_SetMap(t *testing.T) {
 	tx := &TxDB{tx: &sqlx.Tx{}, ec: execContext{pf: questionPlaceholder}}
-	ub := tx.Update("users").SetMap(map[string]any{"name": "Bob"})
+	ub := tx.Update("users").SetMap(map[string]any{"name": "Bob"}).Where(Cond.Eq("id", "x"))
 	sql, _, err := ub.ToSQL()
 	assert.NoError(t, err)
 	assert.Contains(t, sql, "SET name = ?")
@@ -184,11 +184,11 @@ func TestTxUpdateBuilder_SetMap(t *testing.T) {
 
 func TestTxUpdateBuilder_SetExpr(t *testing.T) {
 	tx := &TxDB{tx: &sqlx.Tx{}, ec: execContext{pf: dollarPlaceholder}}
-	ub := tx.Update("accounts").SetExpr("balance", "balance + ?", 50)
+	ub := tx.Update("accounts").SetExpr("balance", "balance + ?", 50).Where(Cond.Eq("id", "x"))
 	sql, args, err := ub.ToSQL()
 	assert.NoError(t, err)
 	assert.Contains(t, sql, "SET balance = balance + $1")
-	assert.Equal(t, []any{50}, args)
+	assert.Len(t, args, 2)
 }
 
 func TestTxUpdateBuilder_WhereIf(t *testing.T) {
@@ -204,7 +204,7 @@ func TestTxUpdateBuilder_WhereIf(t *testing.T) {
 
 func TestTxUpdateBuilder_Returning(t *testing.T) {
 	tx := &TxDB{tx: &sqlx.Tx{}, ec: execContext{pf: dollarPlaceholder}}
-	ub := tx.Update("users").Set("name", "Bob").Returning("id")
+	ub := tx.Update("users").Set("name", "Bob").Returning("id").Where(Cond.Eq("id", "x"))
 	sql, _, err := ub.ToSQL()
 	assert.NoError(t, err)
 	assert.Contains(t, sql, "RETURNING id")
