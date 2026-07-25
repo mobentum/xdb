@@ -402,10 +402,10 @@ func TestUpdateBuilder_SetExpr_MultipleArgs(t *testing.T) {
 	assert.Len(t, args, 3)
 }
 
-func TestDeleteBuilder_NoWhere_DeletesAll(t *testing.T) {
+func TestDeleteBuilder_NoWhere_DeletesAll_Error(t *testing.T) {
 	db := DeleteBuilder{data: deleteData{table: "logs"}}
 	_, _, err := db.ToSQL()
-	require.NoError(t, err)
+	assert.ErrorIs(t, err, ErrMissingWhereClause)
 }
 
 func TestInsertBuilder_DollarPlaceholder(t *testing.T) {
