@@ -6,6 +6,11 @@
 - **`One()` / `All()` / `Each()` need a real DB** — `ToSQL()` works without a connection, but execution methods require a live `*sqlx.DB`.
 - **Error translation is best-effort** — driver error matching uses string patterns and may miss edge cases or future driver versions. Unmatched errors are returned as-is.
 
+## Struct reflection
+
+- **Reflection overhead** — `InsertBuilder.Struct`, `UpdateBuilder.Struct`, and auto-columns in `Select` use `reflect` at call time. For record counts above 10k per request, prefer the explicit `.Columns("...")` / `.Set()` chain for zero overhead.
+- **No field-name fallback** — unlike GORM, xdb never falls back to the Go field name. Every exported column field must have an explicit `db:"col"` tag to be included.
+
 ## SQL coverage
 
 - **No full-text search** — no `tsvector`/`tsquery` helpers; use `Cond.Raw`.
