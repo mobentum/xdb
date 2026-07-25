@@ -14,8 +14,6 @@
 ## SQL coverage
 
 - **No full-text search** — no `tsvector`/`tsquery` helpers; use `Cond.Raw`.
-- **No INSERT ... SELECT** — cannot express `INSERT INTO t SELECT ...`; use raw SQL.
-- **No UPDATE FROM** — no `UPDATE t SET ... FROM other WHERE ...`; use raw SQL.
 - **No RETURNING on DELETE/UPDATE for MySQL** — the `SupportsReturning` flag is `false` for MySQL; `One()` returns an error.
 
 ## Migrations
@@ -29,7 +27,6 @@
 - **No auto-migrate** — no schema creation, no `db.AutoMigrate(&User{})`.
 - **No associations** — no `HasMany`, `BelongsTo`, `Preload`, or eager loading.
 - **No hooks / callbacks** — no `BeforeCreate`, `AfterUpdate`, etc.
-- **No soft delete** — no built-in `WHERE deleted_at IS NULL` injection.
 - **No optimistic locking** — no automatic version increment or `ErrConflict`.
 - **No audit columns** — no auto-population of `created_at`/`updated_at`.
 - **No multi-tenant helpers** — no automatic tenant ID injection.

@@ -43,6 +43,16 @@ func (b InsertBuilder) BatchSize(n int) InsertBuilder {
 	return b
 }
 
+// Select replaces VALUES with a SELECT subquery (INSERT ... SELECT).
+// The SELECT must return columns matching the insert columns.
+func (b InsertBuilder) Select(sb SelectBuilder) InsertBuilder {
+	cp := sb.data
+	b.data.selectQuery = &cp
+	b.data.values = nil
+	b.data.setMap = nil
+	return b
+}
+
 func (b InsertBuilder) OnConflict(clause string) InsertBuilder {
 	b.data = b.data.Suffix(b.ec.conflictKeyword() + " " + clause)
 	return b
@@ -138,6 +148,12 @@ func (b UpdateBuilder) SetMap(m map[string]any) UpdateBuilder {
 
 func (b UpdateBuilder) SetExpr(col, expr string, args ...any) UpdateBuilder {
 	b.data = b.data.SetExpr(col, expr, args...)
+	return b
+}
+
+// From adds a FROM clause to the UPDATE for joining additional tables.
+func (b UpdateBuilder) From(tables ...string) UpdateBuilder {
+	b.data = b.data.From(tables...)
 	return b
 }
 

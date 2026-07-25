@@ -287,6 +287,15 @@ func TestSelectBuilder_ToSQL_WithNoDB_UsesQuestionPlaceholder(t *testing.T) {
 	assert.Len(t, args, 1)
 }
 
+func TestSelectBuilder_SoftDelete(t *testing.T) {
+	sb := SelectBuilder{ec: execContext{pf: questionPlaceholder}, data: selectData{columns: []string{"*"}, from: "users"}}
+	sb2 := sb.SoftDelete()
+	sql, args, err := sb2.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "deleted_at IS NULL")
+	assert.Empty(t, args)
+}
+
 func TestSelectBuilder_AllMethods_ReturnCopy(t *testing.T) {
 	base := SelectBuilder{
 		ec:   execContext{pf: dollarPlaceholder},

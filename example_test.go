@@ -1015,6 +1015,38 @@ func Example_select_empty() {
 	// SELECT * FROM users WHERE id = $1
 }
 
+func Example_soft_delete() {
+	db := exampleDB()
+	sql, _, _ := db.Select("*").From("users").SoftDelete().ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// SELECT * FROM users WHERE deleted_at IS NULL
+}
+
+func Example_insert_select() {
+	db := exampleDB()
+	src := db.Select("id", "name").From("import_users").Where(xdb.Cond.Eq("status", "active"))
+	sql, args, _ := db.Insert("users").Columns("id", "name").Select(src).ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// INSERT INTO users (id,name) SELECT id, name FROM import_users WHERE status = $1
+	// [active]
+}
+
+func Example_update_from() {
+	db := exampleDB()
+	sql, args, _ := db.Update("users").Set("name", "New Name").
+		From("departments").
+		Where(xdb.Cond.Raw("users.dept_id = departments.id")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// UPDATE users SET name = $1 FROM departments WHERE users.dept_id = departments.id
+	// [New Name]
+}
+
 func Example_paginate_with_count() {
 	// PaginateWithCount executes a single query with COUNT(*) OVER()
 	// instead of two separate queries (COUNT + data).

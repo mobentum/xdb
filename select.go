@@ -147,6 +147,11 @@ func (b SelectBuilder) ExceptAll(other SelectBuilder) SelectBuilder {
 	return b
 }
 
+// SoftDelete adds WHERE deleted_at IS NULL to exclude soft-deleted rows.
+func (b SelectBuilder) SoftDelete() SelectBuilder {
+	return b.Where(Cond.IsNull("deleted_at"))
+}
+
 func (b SelectBuilder) RemoveLimit() SelectBuilder {
 	b.data = b.data.RemoveLimit()
 	return b

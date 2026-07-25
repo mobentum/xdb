@@ -354,12 +354,13 @@ func (d selectData) renderCore(pf placeholderFormat) (string, []any, error) {
 // ─────────────────────────────────────────────────────────────
 
 type insertData struct {
-	table     string
-	columns   []string
-	values    [][]any
-	setMap    map[string]any
-	suffixes  []suffixClause
-	batchSize int // 0 = no batching
+	table       string
+	columns     []string
+	values      [][]any
+	setMap      map[string]any
+	selectQuery *selectData
+	suffixes    []suffixClause
+	batchSize   int // 0 = no batching
 }
 
 func (d insertData) Columns(cols ...string) insertData {
@@ -425,7 +426,15 @@ func (d insertData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	buf.WriteString(")")
 	}
 
-	if len(allVals) > 0 {
+	if d.selectQuery != nil {
+		selectSQL, selectArgs, err := d.selectQuery.renderCore(pf)
+		if err != nil {
+			return "", nil, fmt.Errorf("insertData.Select: %w", err)
+		}
+		buf.WriteString(" ")
+		buf.WriteString(selectSQL)
+		args = append(args, selectArgs...)
+	} else if len(allVals) > 0 {
 		buf.WriteString(" VALUES ")
 		for vi, row := range allVals {
 			if vi > 0 {
@@ -463,6 +472,7 @@ type setItem struct {
 
 type updateData struct {
 	table      string
+	fromTables []string
 	sets       []setItem
 	wherePreds []Predicate
 	orderBy    []string
@@ -484,6 +494,11 @@ func (d updateData) SetMap(m map[string]any) updateData {
 
 func (d updateData) SetExpr(col string, expr string, args ...any) updateData {
 	d.sets = append(d.sets, setItem{col: col, expr: expr, args: args})
+	return d
+}
+
+func (d updateData) From(tables ...string) updateData {
+	d.fromTables = append(d.fromTables, tables...)
 	return d
 }
 
@@ -533,6 +548,11 @@ func (d updateData) ToSQL(pf placeholderFormat) (string, []any, error) {
 				buf.WriteString(" = ?")
 				args = append(args, s.val)
 		}
+	}
+
+	if len(d.fromTables) > 0 {
+		buf.WriteString(" FROM ")
+		buf.WriteString(strings.Join(d.fromTables, ", "))
 	}
 
 	if len(d.wherePreds) > 0 {

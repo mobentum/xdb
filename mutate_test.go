@@ -316,6 +316,35 @@ func TestDeleteBuilder_WhereIf_False(t *testing.T) {
 	assert.Empty(t, args)
 }
 
+func TestInsertBuilder_Select(t *testing.T) {
+	ib := InsertBuilder{ec: execContext{pf: dollarPlaceholder}, data: insertData{table: "active_users", columns: []string{"id", "name"}}}
+	sb := SelectBuilder{data: selectData{columns: []string{"id", "name"}, from: "users", wherePreds: []Predicate{Cond.Eq("active", true)}}}
+	ib2 := ib.Select(sb)
+	sql, args, err := ib2.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "INSERT INTO active_users (id,name) SELECT id, name FROM users WHERE active = $1")
+	assert.Equal(t, []any{true}, args)
+}
+
+func TestInsertBuilder_Select_ClearsValues(t *testing.T) {
+	ib := InsertBuilder{ec: execContext{pf: dollarPlaceholder}, data: insertData{table: "t", columns: []string{"id"}, values: [][]any{{"1"}}}}
+	sb := SelectBuilder{data: selectData{columns: []string{"id"}, from: "src"}}
+	ib2 := ib.Select(sb)
+	sql, _, _ := ib2.ToSQL()
+	assert.NotContains(t, sql, "VALUES")
+	assert.Contains(t, sql, "SELECT")
+}
+
+func TestUpdateBuilder_From(t *testing.T) {
+	ub := UpdateBuilder{ec: execContext{pf: dollarPlaceholder}, data: updateData{table: "users"}}
+	ub2 := ub.Set("name", "Bob").From("departments").
+		Where(Cond.Raw("users.dept_id = departments.id"))
+	sql, args, err := ub2.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "UPDATE users SET name = $1 FROM departments WHERE users.dept_id = departments.id")
+	assert.Equal(t, []any{"Bob"}, args)
+}
+
 func TestInsertBuilder_BatchSize(t *testing.T) {
 	ib := InsertBuilder{ec: execContext{pf: dollarPlaceholder}, data: insertData{
 		table:   "users",
