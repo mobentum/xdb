@@ -24,10 +24,6 @@ var (
 	// ErrSerialization is returned when a transaction fails due to concurrent access
 	// (deadlock, serialization failure, etc.).
 	ErrSerialization = errors.New("serialization failure")
-
-	// ErrMissingWhereClause is returned when an UPDATE or DELETE has no WHERE clause.
-	// This guard prevents accidental mass updates or deletes.
-	ErrMissingWhereClause = errors.New("missing WHERE clause")
 )
 
 // QueryError wraps an error with the query SQL and arguments that caused it.

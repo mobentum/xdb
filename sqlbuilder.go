@@ -488,21 +488,19 @@ func (d updateData) ToSQL(pf placeholderFormat) (string, []any, error) {
 		buf.WriteString(strings.Join(d.fromTables, ", "))
 	}
 
-	if len(d.wherePreds) == 0 {
-		return "", nil, fmt.Errorf("UPDATE %s: %w", d.table, ErrMissingWhereClause)
-	}
-
-	buf.WriteString(" WHERE ")
-	for i, pred := range d.wherePreds {
-		if i > 0 {
-			buf.WriteString(" AND ")
+	if len(d.wherePreds) > 0 {
+		buf.WriteString(" WHERE ")
+		for i, pred := range d.wherePreds {
+			if i > 0 {
+				buf.WriteString(" AND ")
+			}
+			sql, predArgs, err := pred.ToSQL()
+			if err != nil {
+				return "", nil, fmt.Errorf("updateData.Where: %w", err)
+			}
+			buf.WriteString(sql)
+			args = append(args, predArgs...)
 		}
-		sql, predArgs, err := pred.ToSQL()
-		if err != nil {
-			return "", nil, fmt.Errorf("updateData.Where: %w", err)
-		}
-		buf.WriteString(sql)
-		args = append(args, predArgs...)
 	}
 
 	writeOrderLimitOffsetSuffix(&buf, &args, d.orderBy, d.limit, nil, d.suffixes, " ")
@@ -655,12 +653,9 @@ func (d deleteData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	buf.WriteString("DELETE FROM ")
 	buf.WriteString(d.table)
 
-	if len(d.wherePreds) == 0 {
-		return "", nil, fmt.Errorf("DELETE FROM %s: %w", d.table, ErrMissingWhereClause)
-	}
-
-	buf.WriteString(" WHERE ")
-	for i, pred := range d.wherePreds {
+	if len(d.wherePreds) > 0 {
+		buf.WriteString(" WHERE ")
+		for i, pred := range d.wherePreds {
 		if i > 0 {
 			buf.WriteString(" AND ")
 		}
@@ -670,6 +665,7 @@ func (d deleteData) ToSQL(pf placeholderFormat) (string, []any, error) {
 		}
 		buf.WriteString(sql)
 		args = append(args, predArgs...)
+	}
 	}
 
 	writeOrderLimitOffsetSuffix(&buf, &args, d.orderBy, d.limit, nil, d.suffixes, " ")
