@@ -3,6 +3,7 @@ package xdb
 import (
 	"fmt"
 	"io/fs"
+	"path/filepath"
 
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
@@ -88,7 +89,11 @@ func (d *DB) migrate(fsys fs.FS, path string, fn func(*migrate.Migrate) error) e
 func (d *DB) migrationURL() string {
 	switch d.dialect.DriverName() {
 	case "sqlite3":
-		return "sqlite3://" + d.dsn
+		abs, _ := filepath.Abs(d.dsn)
+		if abs == "" {
+			abs = d.dsn
+		}
+		return "sqlite3:///" + abs
 	default:
 		return d.dsn
 	}
