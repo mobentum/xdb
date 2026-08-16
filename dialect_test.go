@@ -71,7 +71,9 @@ func TestSQLiteDialect_ILike(t *testing.T) {
 	p := d.ILike("email", "%GMAIL%")
 	sql, args, err := p.ToSQL()
 	assert.NoError(t, err)
-	assert.Contains(t, sql, "ILIKE")
+	// SQLite has no ILIKE keyword; its LIKE is case-insensitive for ASCII.
+	assert.Contains(t, sql, "LIKE")
+	assert.NotContains(t, sql, "ILIKE")
 	assert.Len(t, args, 1)
 	assert.Equal(t, "%GMAIL%", args[0])
 }

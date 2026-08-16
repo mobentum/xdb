@@ -126,6 +126,10 @@ func (d *DB) migrationURL(opts MigrateOptions) string {
 			abs = d.dsn
 		}
 		raw = "sqlite3:///" + abs
+	case "mysql":
+		// go-sql-driver DSNs have no scheme; golang-migrate needs mysql://
+		// to resolve the driver.
+		raw = "mysql://" + d.dsn
 	default:
 		raw = d.dsn
 	}

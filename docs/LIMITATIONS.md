@@ -37,7 +37,7 @@
 - **No SQL Server** — no `@pN` placeholder or `OUTPUT INSERTED.*` support.
 - **No CockroachDB / YugabyteDB** — should work via `pgx`/`lib/pq` but not tested.
 - **MySQL RETURNING** — not supported by MySQL < 8.0.21; xdb returns an error.
-- **MySQL ILIKE** — uses `LOWER(col) LIKE ?` workaround; no native `ILIKE`.
+- **ILIKE** — PostgreSQL predicates render native `ILIKE`. On MySQL the dialect-aware render step rewrites it to `LOWER(col) LIKE LOWER(?)` (pattern lowercased); on SQLite it becomes a plain `LIKE` (case-insensitive for ASCII). Calling `Cond.ILike(...).ToSQL()` directly (without a `DB`) always shows the semantic `ILIKE` form.
 
 ## Performance
 
@@ -49,5 +49,5 @@
 ## Testing
 
 - **`&sqlx.DB{}` in unit tests** — tests construct a bare `sqlx.DB` with nil internal state; works only because no methods are called on it.
-- **Real DB tests need drivers** — SQLite requires CGO (`mattn/go-sqlite3`); PostgreSQL needs `lib/pq` or `pgx`.
+- **Real DB tests need drivers** — SQLite requires CGO (`mattn/go-sqlite3`); PostgreSQL needs `lib/pq` or `pgx`; MySQL needs `go-sql-driver/mysql` (the golang-migrate MySQL driver additionally requires `multiStatements=true` in the DSN).
 - **SQLite `:memory:` + migrations** — file-based SQLite required for `MigrateUp`/`MigrateDown` tests (golang-migrate uses a separate connection).

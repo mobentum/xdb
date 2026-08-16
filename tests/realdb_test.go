@@ -14,6 +14,8 @@ import (
 
 	"github.com/mobentum/xdb"
 
+	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/golang-migrate/migrate/v4/database/mysql"
 	_ "github.com/golang-migrate/migrate/v4/database/sqlite3"
 	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
@@ -32,6 +34,8 @@ func testDB(tb testing.TB) *xdb.DB {
 		switch driver {
 		case "postgres":
 			dsn = pgDefaultDSN()
+		case "mysql":
+			dsn = mysqlDefaultDSN()
 		default:
 			dsn = ":memory:"
 		}
@@ -58,6 +62,25 @@ func pgDefaultDSN() string {
 	return "postgres://" + user + ":" + password + "@" + host + ":" + port + "/" + dbname + "?sslmode=disable"
 }
 
+// mysqlDefaultDSN builds a MySQL DSN matching the docker-compose service.
+// multiStatements=true is required by the golang-migrate MySQL driver.
+func mysqlDefaultDSN() string {
+	host := lookupEnv("MYSQL_HOST", "127.0.0.1")
+	port := lookupEnv("MYSQL_PORT", "3306")
+	user := lookupEnv("MYSQL_USER", "xdb")
+	password := lookupEnv("MYSQL_PASSWORD", "xdb")
+	dbname := lookupEnv("MYSQL_DATABASE", "xdb_test")
+	return user + ":" + password + "@tcp(" + host + ":" + port + ")/" + dbname + "?parseTime=true&multiStatements=true"
+}
+
+// requireMySQL skips the test unless running against a MySQL driver.
+func requireMySQL(tb testing.TB) {
+	tb.Helper()
+	if os.Getenv("XDB_TEST_DRIVER") != "mysql" {
+		tb.Skip("requires XDB_TEST_DRIVER=mysql")
+	}
+}
+
 func lookupEnv(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -70,12 +93,28 @@ func resetTestSchema(tb testing.TB, db *xdb.DB) {
 	ctx := context.Background()
 
 	db.RawExec(ctx, `DROP TABLE IF EXISTS users`)
-	_, err := db.RawExec(ctx, `CREATE TABLE users (
-		id   TEXT PRIMARY KEY,
-		name TEXT NOT NULL,
-		email TEXT
-	)`)
+	_, err := db.RawExec(ctx, usersTableSQL(db.Dialect().DriverName()))
 	require.NoError(tb, err)
+}
+
+// usersTableSQL returns a CREATE TABLE statement for the users test table
+// that is valid for the given driver. MySQL cannot use TEXT as a primary key,
+// so it uses VARCHAR with the InnoDB engine.
+func usersTableSQL(driver string) string {
+	switch driver {
+	case "mysql":
+		return `CREATE TABLE users (
+			id    VARCHAR(255) PRIMARY KEY,
+			name  VARCHAR(255) NOT NULL,
+			email VARCHAR(255)
+		) ENGINE=InnoDB`
+	default:
+		return `CREATE TABLE users (
+			id   TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			email TEXT
+		)`
+	}
 }
 
 // ── CRUD ────────────────────────────────────────────────

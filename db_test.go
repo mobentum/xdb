@@ -204,3 +204,113 @@ func TestExecContext_conflictKeyword(t *testing.T) {
 	assert.Equal(t, "ON DUPLICATE KEY", (execContext{driverName: "mariadb"}).conflictKeyword())
 	assert.Equal(t, "ON CONFLICT", (execContext{driverName: "sqlite3"}).conflictKeyword())
 }
+
+// ── Dialect-aware render step ─────────────────────────────────
+
+func TestRewriteILike_MySQL_Single(t *testing.T) {
+	sql, args := rewriteILike(`WHERE name ILIKE ?`, []any{"%John%"}, true)
+	assert.Equal(t, `WHERE LOWER(name) LIKE LOWER(?)`, sql)
+	assert.Equal(t, []any{"%john%"}, args)
+}
+
+func TestRewriteILike_MySQL_MixedPredicates(t *testing.T) {
+	sql, args := rewriteILike(
+		`WHERE id = ? AND name ILIKE ? AND active = ?`,
+		[]any{7, "%Alice%", true},
+		true,
+	)
+	assert.Equal(t, `WHERE id = ? AND LOWER(name) LIKE LOWER(?) AND active = ?`, sql)
+	assert.Equal(t, []any{7, "%alice%", true}, args)
+}
+
+func TestRewriteILike_MySQL_Search(t *testing.T) {
+	sql, args := rewriteILike(`(name ILIKE ? OR email ILIKE ?)`, []any{"%JOE%", "%JOE%"}, true)
+	assert.Equal(t, `(LOWER(name) LIKE LOWER(?) OR LOWER(email) LIKE LOWER(?))`, sql)
+	assert.Equal(t, []any{"%joe%", "%joe%"}, args)
+}
+
+func TestRewriteILike_MySQL_NoChange(t *testing.T) {
+	sql, args := rewriteILike(`WHERE age > ?`, []any{18}, true)
+	assert.Equal(t, `WHERE age > ?`, sql)
+	assert.Equal(t, []any{18}, args)
+}
+
+func TestRewriteILike_MySQL_NonStringArg(t *testing.T) {
+	// Non-string pattern args are left untouched.
+	sql, args := rewriteILike(`WHERE name ILIKE ?`, []any{123}, true)
+	assert.Equal(t, `WHERE LOWER(name) LIKE LOWER(?)`, sql)
+	assert.Equal(t, []any{123}, args)
+}
+
+func TestRewriteILike_SQLite(t *testing.T) {
+	sql, args := rewriteILike(`WHERE email ILIKE ?`, []any{"%GMAIL%"}, false)
+	assert.Equal(t, `WHERE email LIKE ?`, sql)
+	assert.Equal(t, []any{"%GMAIL%"}, args)
+}
+
+func TestIndexILike_Boundary(t *testing.T) {
+	assert.Equal(t, -1, indexILike("WHERE name = ?", 0))
+	assert.Equal(t, 11, indexILike("WHERE name ILIKE ?", 0))
+	// lowercase keyword is found too
+	assert.Equal(t, 11, indexILike("WHERE name ilike ?", 0))
+	// not a keyword boundary (e.g. inside an identifier) is skipped
+	assert.Equal(t, -1, indexILike("WHERE ilikecol = 1", 0))
+}
+
+func TestRender_Postgres_Identity(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder, dialect: postgresDialect{}}
+	sql, args := ec.render(`WHERE name ILIKE ?`, []any{"%x%"})
+	assert.Equal(t, `WHERE name ILIKE $1`, sql)
+	assert.Equal(t, []any{"%x%"}, args)
+}
+
+func TestRender_SQLite_SubstitutesAndRewrites(t *testing.T) {
+	ec := execContext{driverName: "sqlite3", pf: questionPlaceholder, dialect: sqliteDialect{}}
+	sql, args := ec.render(`WHERE name ILIKE ?`, []any{"%x%"})
+	assert.Equal(t, `WHERE name LIKE ?`, sql)
+	assert.Equal(t, []any{"%x%"}, args)
+}
+
+func TestRender_MySQL_SubstitutesAndRewrites(t *testing.T) {
+	ec := execContext{driverName: "mysql", pf: questionPlaceholder, dialect: mysqlDialect{}}
+	sql, args := ec.render(`WHERE name ILIKE ?`, []any{"%John%"})
+	assert.Equal(t, `WHERE LOWER(name) LIKE LOWER(?)`, sql)
+	assert.Equal(t, []any{"%john%"}, args)
+}
+
+func TestRender_UnknownDriver_Identity(t *testing.T) {
+	ec := execContext{driverName: "custom", pf: questionPlaceholder}
+	sql, args := ec.render(`WHERE name ILIKE ?`, []any{"%x%"})
+	assert.Equal(t, `WHERE name ILIKE ?`, sql)
+	assert.Equal(t, []any{"%x%"}, args)
+}
+
+func TestRender_MySQL_BuilderCondILike(t *testing.T) {
+	db := &DB{dialect: mysqlDialect{}, pf: questionPlaceholder}
+	sql, args, err := db.Select("*").From("users").
+		Where(Cond.ILike("name", "%John%")).
+		ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, `SELECT * FROM users WHERE LOWER(name) LIKE LOWER(?)`, sql)
+	assert.Equal(t, []any{"%john%"}, args)
+}
+
+func TestRender_MySQL_BuilderCondSearch(t *testing.T) {
+	db := &DB{dialect: mysqlDialect{}, pf: questionPlaceholder}
+	sql, args, err := db.Select("*").From("users").
+		Where(Cond.Search("JOE", "name", "email")).
+		ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, `SELECT * FROM users WHERE (LOWER(name) LIKE LOWER(?) OR LOWER(email) LIKE LOWER(?))`, sql)
+	assert.Equal(t, []any{"%joe%", "%joe%"}, args)
+}
+
+func TestRender_SQLite_BuilderCondILike(t *testing.T) {
+	db := &DB{dialect: sqliteDialect{}, pf: questionPlaceholder}
+	sql, args, err := db.Select("*").From("users").
+		Where(Cond.ILike("name", "%John%")).
+		ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, `SELECT * FROM users WHERE name LIKE ?`, sql)
+	assert.Equal(t, []any{"%John%"}, args)
+}

@@ -37,3 +37,82 @@ jobs:
 
       - name: Coverage
         run: go test -count=1 -tags=integration -coverprofile=coverage.out ./...
+
+  realdb-sqlite3:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Realdb tests (sqlite3)
+        run: XDB_TEST_DRIVER=sqlite3 go test ./tests/ -count=1 -tags=realdb -v
+
+  realdb-postgres:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: xdb
+          POSTGRES_PASSWORD: xdb
+          POSTGRES_DB: xdb_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U xdb -d xdb_test"
+          --health-interval=3s
+          --health-timeout=2s
+          --health-retries=5
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Realdb tests (postgres)
+        run: XDB_TEST_DRIVER=postgres go test ./tests/ -count=1 -tags=realdb -v
+
+  realdb-mysql:
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_DATABASE: xdb_test
+          MYSQL_USER: xdb
+          MYSQL_PASSWORD: xdb
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=3s
+          --health-timeout=2s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Realdb tests (mysql)
+        run: >-
+          XDB_TEST_DRIVER=mysql
+          XDB_TEST_DSN="xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true&multiStatements=true"
+          go test ./tests/ -count=1 -tags=realdb -v

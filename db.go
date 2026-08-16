@@ -76,6 +76,109 @@ func (ec execContext) conflictKeyword() string {
 	return "ON CONFLICT"
 }
 
+// render applies dialect-specific post-processing to builder-generated SQL,
+// then substitutes placeholders. It is the single point where dialect
+// differences are applied to generated queries. Raw SQL helpers (RawOne,
+// RawAll, RawExec) intentionally bypass this — the caller is responsible
+// for dialect-correct SQL there.
+func (ec execContext) render(sql string, args []any) (string, []any) {
+	switch ec.driverName {
+	case "mysql", "mariadb":
+		sql, args = rewriteILike(sql, args, true)
+	case "sqlite3":
+		// SQLite's LIKE is case-insensitive for ASCII by default and has no
+		// ILIKE keyword, so the predicate's ILIKE maps to a plain LIKE.
+		sql, args = rewriteILike(sql, args, false)
+	}
+	return ec.placeholder()(sql), args
+}
+
+// rewriteILike converts `X ILIKE ?` predicates to dialect-compatible forms.
+// MySQL has no ILIKE: it becomes LOWER(X) LIKE LOWER(?) and the pattern
+// argument is lowercased. SQLite keeps a plain LIKE (already case-insensitive
+// for ASCII). Dialects with a native ILIKE (PostgreSQL) never call this.
+func rewriteILike(sql string, args []any, mysql bool) (string, []any) {
+	if !strings.Contains(strings.ToUpper(sql), "ILIKE") {
+		return sql, args
+	}
+
+	var buf strings.Builder
+	pos := 0
+	for {
+		idx := indexILike(sql, pos)
+		if idx < 0 {
+			buf.WriteString(sql[pos:])
+			break
+		}
+
+		// The column expression is the identifier immediately before ILIKE
+		// (skipping the whitespace between them).
+		exprEnd := idx
+		for exprEnd > 0 && sql[exprEnd-1] == ' ' {
+			exprEnd--
+		}
+		exprStart := exprEnd
+		for exprStart > 0 && isIdentChar(sql[exprStart-1]) {
+			exprStart--
+		}
+		col := sql[exprStart:exprEnd]
+		buf.WriteString(sql[pos:exprStart])
+
+		// The pattern is the ? placeholder right after ILIKE.
+		q := idx + 5
+		for q < len(sql) && sql[q] == ' ' {
+			q++
+		}
+		if q >= len(sql) || sql[q] != '?' {
+			buf.WriteString(sql[exprStart:q])
+			pos = q
+			continue
+		}
+
+		if mysql {
+			argIdx := strings.Count(sql[:q+1], "?") - 1
+			if argIdx >= 0 && argIdx < len(args) {
+				if s, ok := args[argIdx].(string); ok {
+					args[argIdx] = strings.ToLower(s)
+				}
+			}
+			buf.WriteString("LOWER(" + col + ") LIKE LOWER(?)")
+		} else {
+			buf.WriteString(col + " LIKE ?")
+		}
+		pos = q + 1
+	}
+	return buf.String(), args
+}
+
+// indexILike finds the next ILIKE keyword (case-insensitive, word-bounded).
+func indexILike(s string, from int) int {
+	upper := strings.ToUpper(s)
+	for {
+		i := strings.Index(upper[from:], "ILIKE")
+		if i < 0 {
+			return -1
+		}
+		i += from
+		if isWordBoundary(upper, i-1) && isWordBoundary(upper, i+5) {
+			return i
+		}
+		from = i + 1
+	}
+}
+
+func isWordBoundary(s string, i int) bool {
+	if i < 0 || i >= len(s) {
+		return true
+	}
+	return !isIdentChar(s[i])
+}
+
+func isIdentChar(c byte) bool {
+	return c == '_' || c == '.' || c == '`' || c == '"' ||
+		(c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
 // DB is the unified entry point: it wraps sqlx for execution and
 // exposes builder methods for constructing queries.
 type DB struct {

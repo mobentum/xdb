@@ -1,4 +1,4 @@
-.PHONY: all build vet test test-verbose test-integration test-realdb docker-up docker-down verify coverage clean
+.PHONY: all build vet test test-verbose test-integration test-realdb test-realdb-mysql docker-up docker-down verify coverage clean
 
 GO ?= go
 
@@ -21,9 +21,14 @@ test-verbose:
 test-integration:
 	$(GO) test -count=1 -tags=integration -v -run Integration
 
-# real database tests — set XDB_TEST_DRIVER=sqlite3 (default) or postgres
+# real database tests — set XDB_TEST_DRIVER=sqlite3 (default), postgres, or mysql
 test-realdb:
 	$(GO) test ./tests/ -count=1 -tags=realdb -v
+
+# MySQL realdb tests against the docker-compose mysql service.
+# multiStatements=true is required by the golang-migrate MySQL driver.
+test-realdb-mysql:
+	XDB_TEST_DRIVER=mysql XDB_TEST_DSN="xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true&multiStatements=true" $(GO) test ./tests/ -count=1 -tags=realdb -v
 
 verify:
 	$(GO) test ./... -count=1 -tags=integration -v
@@ -32,7 +37,7 @@ coverage:
 	$(GO) test ./... -coverprofile=coverage.out -tags=integration
 	$(GO) tool cover -html=coverage.out
 
-# Docker Compose helpers for PostgreSQL (compose file in tests/)
+# Docker Compose helpers for PostgreSQL and MySQL (compose file in tests/)
 docker-up:
 	docker compose -f tests/docker-compose.yml up -d --wait
 

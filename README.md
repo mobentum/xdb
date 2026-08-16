@@ -22,7 +22,7 @@ go test -run=Example -v
 ## Features
 
 - **Fluent immutable builders** — every chain method returns a new copy; fork freely
-- **Multi-dialect** — PostgreSQL (`$N`), MySQL/SQLite (`?`), dialect-aware ON CONFLICT / ON DUPLICATE KEY
+- **Multi-dialect** — PostgreSQL (`$N`), MySQL/SQLite (`?`), dialect-aware ON CONFLICT / ON DUPLICATE KEY, and a dialect-aware render step (ILIKE → `LOWER() LIKE` on MySQL, plain `LIKE` on SQLite)
 - **Error translation** — driver errors mapped to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization`
 - **Observability** — configurable structured logging via `slog`, errors include SQL and args via `QueryError`
 - **Locking** — `ForUpdate().SkipLocked()`, `ForShare().NoWait()`, `Of(tables...)`
@@ -47,7 +47,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 55 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 65 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -200,3 +200,5 @@ db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
 | PostgreSQL | `$N` | ✅ | `lib/pq` or `pgx` |
 | MySQL / MariaDB | `?` | ❌ (< 8.0.21) | `go-sql-driver/mysql` |
 | SQLite | `?` | ✅ (≥ 3.35) | `mattn/go-sqlite3` or `modernc.org/sqlite` |
+
+All three dialects are exercised against real databases in CI (sqlite3, postgres:16, mysql:8) and locally via `tests/docker-compose.yml`. MySQL migrations via golang-migrate require a DSN with `multiStatements=true`; see `make test-realdb-mysql`. For the `WrapWithDialect` escape hatch, use the exported dialect constructors `xdb.Postgres()`, `xdb.MySQL()`, `xdb.SQLite()`.

@@ -53,7 +53,9 @@ func (sqliteDialect) DriverName() string                { return "sqlite3" }
 func (sqliteDialect) SupportsReturning() bool           { return true }
 func (sqliteDialect) SupportsOnConflict() bool          { return false }
 func (sqliteDialect) ILike(col, pattern string) Predicate {
-	return iLikePred{col: col, pattern: pattern}
+	// SQLite has no ILIKE keyword, but its LIKE operator is already
+	// case-insensitive for ASCII by default, so a plain LIKE suffices.
+	return likePred{col: col, pattern: pattern}
 }
 func (sqliteDialect) QuoteIdent(ident string) string { return `"` + ident + `"` }
 
@@ -73,6 +75,15 @@ func resolveDialect(driver string) Dialect {
 	}
 	return postgresDialect{} // default
 }
+
+// Postgres returns the PostgreSQL dialect for use with WrapWithDialect.
+func Postgres() Dialect { return postgresDialect{} }
+
+// MySQL returns the MySQL/MariaDB dialect for use with WrapWithDialect.
+func MySQL() Dialect { return mysqlDialect{} }
+
+// SQLite returns the SQLite dialect for use with WrapWithDialect.
+func SQLite() Dialect { return sqliteDialect{} }
 
 // Dialect returns the dialect associated with this DB instance.
 func (d *DB) Dialect() Dialect { return d.dialect }

@@ -120,7 +120,12 @@ func (b InsertBuilder) One(ctx context.Context, dest any) error {
 }
 
 func (b InsertBuilder) ToSQL() (string, []any, error) {
-	return b.data.ToSQL(b.ec.placeholder())
+	sql, args, err := b.data.ToSQL(questionPlaceholder)
+	if err != nil {
+		return "", nil, err
+	}
+	sql, args = b.ec.render(sql, args)
+	return sql, args, nil
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -224,7 +229,12 @@ func (b UpdateBuilder) One(ctx context.Context, dest any) error {
 }
 
 func (b UpdateBuilder) ToSQL() (string, []any, error) {
-	return b.data.ToSQL(b.ec.placeholder())
+	sql, args, err := b.data.ToSQL(questionPlaceholder)
+	if err != nil {
+		return "", nil, err
+	}
+	sql, args = b.ec.render(sql, args)
+	return sql, args, nil
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -289,5 +299,10 @@ func (b DeleteBuilder) ExecMustAffect(ctx context.Context) error {
 }
 
 func (b DeleteBuilder) ToSQL() (string, []any, error) {
-	return b.data.ToSQL(b.ec.placeholder())
+	sql, args, err := b.data.ToSQL(questionPlaceholder)
+	if err != nil {
+		return "", nil, err
+	}
+	sql, args = b.ec.render(sql, args)
+	return sql, args, nil
 }

@@ -1061,3 +1061,56 @@ func Example_paginate_with_count() {
 	//     xdb.Page{Number: 1, Size: 20},
 	// )
 }
+
+// Example_mysql_dialect shows MySQL specifics: ? placeholders and the
+// ON DUPLICATE KEY conflict clause produced by OnConflict.
+func Example_mysql_dialect() {
+	db := xdb.WrapWithDialect(&sqlx.DB{}, xdb.MySQL())
+
+	sql, args, _ := db.Select("id", "name").From("users").
+		Where(xdb.Cond.Eq("id", "u1")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+
+	sql, _, _ = db.Insert("users").Columns("id", "name").Values("u1", "Alice").
+		OnConflict("UPDATE name = VALUES(name)").
+		ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// SELECT id, name FROM users WHERE id = ?
+	// [u1]
+	// INSERT INTO users (id,name) VALUES (?,?) ON DUPLICATE KEY UPDATE name = VALUES(name)
+}
+
+// Example_mysql_ilike shows how Cond.ILike is adapted for MySQL, which has
+// no ILIKE operator: it becomes LOWER(col) LIKE LOWER(?) and the pattern
+// argument is lowercased.
+func Example_mysql_ilike() {
+	db := xdb.WrapWithDialect(&sqlx.DB{}, xdb.MySQL())
+
+	sql, args, _ := db.Select("*").From("users").
+		Where(xdb.Cond.ILike("name", "%John%")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM users WHERE LOWER(name) LIKE LOWER(?)
+	// [%john%]
+}
+
+// Example_sqlite_ilike shows how db.ILike maps for SQLite, which has no
+// ILIKE keyword: its LIKE operator is already case-insensitive for ASCII,
+// so it becomes a plain LIKE.
+func Example_sqlite_ilike() {
+	db := xdb.WrapWithDialect(&sqlx.DB{}, xdb.SQLite())
+
+	sql, args, _ := db.Select("*").From("users").
+		Where(db.ILike("name", "%John%")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM users WHERE name LIKE ?
+	// [%John%]
+}

@@ -116,6 +116,10 @@ func (t *TxDB) Select(cols ...string) SelectBuilder {
 
 Each dialect implements `Placeholder()` (dollar vs question), `ILike` (native vs LOWER()), `SupportsReturning`, `SupportsOnConflict`, and `QuoteIdent`. Currently supports **PostgreSQL**, **MySQL/MariaDB**, and **SQLite**.
 
+### 7. Dialect-aware render step (`db.go`)
+
+Builder `ToSQL()` calls produce canonical `?`-placeholder SQL. The `execContext.render` step then applies dialect-specific rewrites before placeholder substitution: MySQL rewrites `X ILIKE ?` to `LOWER(X) LIKE LOWER(?)` (pattern lowercased), SQLite rewrites it to a plain `LIKE` (case-insensitive for ASCII), and PostgreSQL is untouched (native `ILIKE`). This is what makes `Cond.ILike` / `Cond.Search` portable across dialects.
+
 ## Immutability
 
 Every builder method uses value receivers:
