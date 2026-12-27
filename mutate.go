@@ -58,6 +58,55 @@ func (b InsertBuilder) OnConflict(clause string) InsertBuilder {
 	return b
 }
 
+func (b InsertBuilder) OnConflictDoNothing(cols ...string) InsertBuilder {
+	if b.ec.driverName == "mysql" || b.ec.driverName == "mariadb" {
+		b.data = b.data.Ignore()
+		return b
+	}
+	clause := "DO NOTHING"
+	if len(cols) > 0 {
+		clause = "(" + strings.Join(cols, ", ") + ") DO NOTHING"
+	}
+	return b.OnConflict(clause)
+}
+
+func (b InsertBuilder) OnConflictDoUpdate(conflictCols []string, updateCols ...string) InsertBuilder {
+	if len(updateCols) == 0 {
+		conflicts := make(map[string]bool, len(conflictCols))
+		for _, c := range conflictCols {
+			conflicts[c] = true
+		}
+		for _, c := range b.data.InsertColumns() {
+			if !conflicts[c] {
+				updateCols = append(updateCols, c)
+			}
+		}
+		if len(updateCols) == 0 {
+			updateCols = append([]string(nil), conflictCols...)
+		}
+	}
+	if b.ec.driverName == "mysql" || b.ec.driverName == "mariadb" {
+		sets := make([]string, len(updateCols))
+		for i, col := range updateCols {
+			sets[i] = col + " = VALUES(" + col + ")"
+		}
+		return b.OnConflict("UPDATE " + strings.Join(sets, ", "))
+	}
+	var clause strings.Builder
+	if len(conflictCols) > 0 {
+		clause.WriteString("(")
+		clause.WriteString(strings.Join(conflictCols, ", "))
+		clause.WriteString(") ")
+	}
+	clause.WriteString("DO UPDATE SET ")
+	sets := make([]string, len(updateCols))
+	for i, col := range updateCols {
+		sets[i] = col + " = EXCLUDED." + col
+	}
+	clause.WriteString(strings.Join(sets, ", "))
+	return b.OnConflict(clause.String())
+}
+
 func (b InsertBuilder) Returning(cols ...string) InsertBuilder {
 	b.data = b.data.Suffix("RETURNING " + strings.Join(cols, ", "))
 	return b
@@ -102,6 +151,37 @@ func (b InsertBuilder) execSingle(ctx context.Context) (int64, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+func (b InsertBuilder) InsertGetID(ctx context.Context) (int64, error) {
+	return b.InsertGetIDColumn(ctx, "id")
+}
+
+func (b InsertBuilder) InsertGetIDColumn(ctx context.Context, column string) (int64, error) {
+	if column == "" {
+		column = "id"
+	}
+	if b.ec.driverName == "postgres" {
+		var id int64
+		if err := b.Returning(column).One(ctx, &id); err != nil {
+			return 0, err
+		}
+		return id, nil
+	}
+	query, args, err := b.ToSQL()
+	if err != nil {
+		return 0, fmt.Errorf("insert.InsertGetID build: %w", err)
+	}
+	b.ec.log(ctx, "insert.InsertGetID", query, args)
+	res, err := b.ec.ext.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, b.ec.wrapErr("insert.InsertGetID", err, query, args)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("insert.InsertGetID: %w", err)
+	}
+	return id, nil
 }
 
 func (b InsertBuilder) One(ctx context.Context, dest any) error {
@@ -156,6 +236,14 @@ func (b UpdateBuilder) SetExpr(col, expr string, args ...any) UpdateBuilder {
 func (b UpdateBuilder) From(tables ...string) UpdateBuilder {
 	b.data = b.data.From(tables...)
 	return b
+}
+
+func (b UpdateBuilder) Increment(col string, by any) UpdateBuilder {
+	return b.SetExpr(col, col+" + ?", by)
+}
+
+func (b UpdateBuilder) Decrement(col string, by any) UpdateBuilder {
+	return b.SetExpr(col, col+" - ?", by)
 }
 
 func (b UpdateBuilder) Where(pred Predicate) UpdateBuilder {

@@ -34,19 +34,25 @@ type fromSubquery struct {
 }
 
 type selectData struct {
-	columns       []string
-	from          string
-	fromSubquery  *fromSubquery
-	unions        []unionItem
-	joins         []joinClause
-	wherePreds    []Predicate
-	groupBy       []string
-	having        Predicate
-	orderBy       []string
-	limit         *uint64
-	offset        *uint64
-	suffixes      []suffixClause
-	prefixes      []suffixClause // for WITH clauses etc.
+	columns      []string
+	distinct     bool
+	from         string
+	fromSubquery *fromSubquery
+	unions       []unionItem
+	joins        []joinClause
+	wherePreds   []Predicate
+	groupBy      []string
+	having       Predicate
+	orderBy      []string
+	limit        *uint64
+	offset       *uint64
+	suffixes     []suffixClause
+	prefixes     []suffixClause // for WITH clauses etc.
+}
+
+func (d selectData) Distinct() selectData {
+	d.distinct = true
+	return d
 }
 
 func (d selectData) Columns(cols ...string) selectData {
@@ -225,6 +231,9 @@ func (d selectData) renderCore(pf placeholderFormat) (string, []any, error) {
 	var args []any
 
 	buf.WriteString("SELECT ")
+	if d.distinct {
+		buf.WriteString("DISTINCT ")
+	}
 	if len(d.columns) == 0 {
 		buf.WriteString("*")
 	} else {
@@ -294,6 +303,7 @@ type insertData struct {
 	selectQuery *selectData
 	suffixes    []suffixClause
 	batchSize   int // 0 = no batching
+	ignore      bool
 }
 
 func (d insertData) Columns(cols ...string) insertData {
@@ -321,25 +331,32 @@ func (d insertData) BatchSize(n int) insertData {
 	return d
 }
 
+func (d insertData) Ignore() insertData {
+	d.ignore = true
+	return d
+}
+
+func (d insertData) InsertColumns() []string {
+	if d.setMap != nil {
+		cols := make([]string, 0, len(d.setMap))
+		for k := range d.setMap {
+			cols = append(cols, k)
+		}
+		sort.Strings(cols)
+		return cols
+	}
+	return append([]string(nil), d.columns...)
+}
+
 func (d insertData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	var cols []string
 	var allVals [][]any
 
 	if d.setMap != nil {
-		cols = make([]string, 0, len(d.setMap))
-		keys := make([]string, 0, len(d.setMap))
-		for k := range d.setMap {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		cols = d.InsertColumns()
 		var row []any
-		for _, col := range keys {
-			val := d.setMap[col]
-			cols = append(cols, col)
-			if row == nil {
-				row = make([]any, 0, len(d.setMap))
-			}
-			row = append(row, val)
+		for _, col := range cols {
+			row = append(row, d.setMap[col])
 		}
 		allVals = [][]any{row}
 	} else {
@@ -350,13 +367,17 @@ func (d insertData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	var buf strings.Builder
 	var args []any
 
-	buf.WriteString("INSERT INTO ")
+	if d.ignore {
+		buf.WriteString("INSERT IGNORE INTO ")
+	} else {
+		buf.WriteString("INSERT INTO ")
+	}
 	buf.WriteString(d.table)
 
 	if len(cols) > 0 {
-	buf.WriteString(" (")
-	buf.WriteString(strings.Join(cols, ","))
-	buf.WriteString(")")
+		buf.WriteString(" (")
+		buf.WriteString(strings.Join(cols, ","))
+		buf.WriteString(")")
 	}
 
 	if d.selectQuery != nil {
@@ -419,8 +440,13 @@ func (d updateData) Set(col string, val any) updateData {
 }
 
 func (d updateData) SetMap(m map[string]any) updateData {
-	for col, val := range m {
-		d.sets = append(d.sets, setItem{col: col, val: val})
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, col := range keys {
+		d.sets = append(d.sets, setItem{col: col, val: m[col]})
 	}
 	return d
 }
@@ -468,18 +494,18 @@ func (d updateData) ToSQL(pf placeholderFormat) (string, []any, error) {
 
 	buf.WriteString(" SET ")
 	for i, s := range d.sets {
-			if i > 0 {
-				buf.WriteString(", ")
-			}
-			if s.expr != "" {
-				buf.WriteString(s.col)
-				buf.WriteString(" = ")
-				buf.WriteString(s.expr)
-				args = append(args, s.args...)
-			} else {
-				buf.WriteString(s.col)
-				buf.WriteString(" = ?")
-				args = append(args, s.val)
+		if i > 0 {
+			buf.WriteString(", ")
+		}
+		if s.expr != "" {
+			buf.WriteString(s.col)
+			buf.WriteString(" = ")
+			buf.WriteString(s.expr)
+			args = append(args, s.args...)
+		} else {
+			buf.WriteString(s.col)
+			buf.WriteString(" = ?")
+			args = append(args, s.val)
 		}
 	}
 

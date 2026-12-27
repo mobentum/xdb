@@ -27,6 +27,21 @@ func (b SelectBuilder) From(table string) SelectBuilder {
 	return b
 }
 
+func (b SelectBuilder) Columns(cols ...string) SelectBuilder {
+	b.data = b.data.Columns(cols...)
+	return b
+}
+
+func (b SelectBuilder) Reselect(cols ...string) SelectBuilder {
+	b.data.columns = append([]string(nil), cols...)
+	return b
+}
+
+func (b SelectBuilder) Distinct() SelectBuilder {
+	b.data = b.data.Distinct()
+	return b
+}
+
 func (b SelectBuilder) FromSubquery(sb SelectBuilder, alias string) SelectBuilder {
 	b.data = b.data.FromSubquery(sb.data, alias)
 	return b

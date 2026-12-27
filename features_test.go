@@ -1,0 +1,226 @@
+package xdb
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestInsertData_SetMap_DeterministicOrder(t *testing.T) {
+	d := insertData{
+		table:  "users",
+		setMap: map[string]any{"name": "Alice", "id": "1", "email": "a@x.com"},
+	}
+	sql, args, err := d.ToSQL(questionPlaceholder)
+	require.NoError(t, err)
+	assert.Equal(t, "INSERT INTO users (email,id,name) VALUES (?,?,?)", sql)
+	assert.Equal(t, []any{"a@x.com", "1", "Alice"}, args)
+}
+
+func TestUpdateData_SetMap_DeterministicOrder(t *testing.T) {
+	d := updateData{
+		table:      "users",
+		wherePreds: []Predicate{Cond.Eq("id", "1")},
+	}.SetMap(map[string]any{"name": "Bob", "email": "b@x.com"})
+	sql, args, err := d.ToSQL(questionPlaceholder)
+	require.NoError(t, err)
+	assert.Equal(t, "UPDATE users SET email = ?, name = ? WHERE id = ?", sql)
+	assert.Equal(t, []any{"b@x.com", "Bob", "1"}, args)
+}
+
+func TestInsertBuilder_OnConflictDoNothing(t *testing.T) {
+	tests := []struct {
+		name   string
+		driver string
+		pf     placeholderFormat
+		cols   []string
+		want   string
+	}{
+		{
+			name:   "postgres",
+			driver: "postgres",
+			pf:     dollarPlaceholder,
+			cols:   []string{"id"},
+			want:   "INSERT INTO users (id,name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING",
+		},
+		{
+			name:   "postgres all conflicts",
+			driver: "postgres",
+			pf:     dollarPlaceholder,
+			want:   "INSERT INTO users (id,name) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+		},
+		{
+			name:   "sqlite",
+			driver: "sqlite3",
+			pf:     questionPlaceholder,
+			cols:   []string{"id"},
+			want:   "INSERT INTO users (id,name) VALUES (?,?) ON CONFLICT (id) DO NOTHING",
+		},
+		{
+			name:   "mysql",
+			driver: "mysql",
+			pf:     questionPlaceholder,
+			cols:   []string{"id"},
+			want:   "INSERT IGNORE INTO users (id,name) VALUES (?,?)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := InsertBuilder{
+				ec:   execContext{driverName: tt.driver, pf: tt.pf},
+				data: insertData{table: "users", columns: []string{"id", "name"}, values: [][]any{{"1", "Alice"}}},
+			}.OnConflictDoNothing(tt.cols...)
+			sql, _, err := b.ToSQL()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, sql)
+		})
+	}
+}
+
+func TestInsertBuilder_OnConflictDoUpdate(t *testing.T) {
+	tests := []struct {
+		name   string
+		driver string
+		pf     placeholderFormat
+		cols   []string
+		update []string
+		want   string
+	}{
+		{
+			name:   "postgres explicit updates",
+			driver: "postgres",
+			pf:     dollarPlaceholder,
+			cols:   []string{"id"},
+			update: []string{"name"},
+			want:   "INSERT INTO users (id,name,email) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name",
+		},
+		{
+			name:   "postgres derived updates",
+			driver: "postgres",
+			pf:     dollarPlaceholder,
+			cols:   []string{"id"},
+			want:   "INSERT INTO users (id,name,email) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email",
+		},
+		{
+			name:   "sqlite derived updates",
+			driver: "sqlite3",
+			pf:     questionPlaceholder,
+			cols:   []string{"id"},
+			want:   "INSERT INTO users (id,name,email) VALUES (?,?,?) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email",
+		},
+		{
+			name:   "mysql derived updates",
+			driver: "mysql",
+			pf:     questionPlaceholder,
+			cols:   []string{"id"},
+			want:   "INSERT INTO users (id,name,email) VALUES (?,?,?) ON DUPLICATE KEY UPDATE name = VALUES(name), email = VALUES(email)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := InsertBuilder{
+				ec:   execContext{driverName: tt.driver, pf: tt.pf},
+				data: insertData{table: "users", columns: []string{"id", "name", "email"}, values: [][]any{{"1", "Alice", "a@x.com"}}},
+			}.OnConflictDoUpdate(tt.cols, tt.update...)
+			sql, _, err := b.ToSQL()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, sql)
+		})
+	}
+}
+
+func TestInsertBuilder_OnConflictDoUpdate_SetMapDerived(t *testing.T) {
+	b := InsertBuilder{
+		ec:   execContext{driverName: "postgres", pf: dollarPlaceholder},
+		data: insertData{table: "users", setMap: map[string]any{"id": "1", "name": "Alice"}},
+	}.OnConflictDoUpdate([]string{"id"})
+	sql, _, err := b.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "INSERT INTO users (id,name) VALUES ($1,$2) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name", sql)
+}
+
+func TestInsertBuilder_InsertGetID_PostgresSQL(t *testing.T) {
+	b := InsertBuilder{
+		ec:   execContext{driverName: "postgres", pf: dollarPlaceholder},
+		data: insertData{table: "users", columns: []string{"name"}, values: [][]any{{"Alice"}}},
+	}
+	got, _, err := b.Returning("id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "INSERT INTO users (name) VALUES ($1) RETURNING id", got)
+}
+
+func TestUpdateBuilder_IncrementDecrement(t *testing.T) {
+	ub := UpdateBuilder{
+		ec:   execContext{driverName: "postgres", pf: dollarPlaceholder},
+		data: updateData{table: "accounts"},
+	}.Increment("balance", 10).Decrement("attempts", 1).Where(Cond.Eq("id", "a1"))
+	sql, args, err := ub.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "UPDATE accounts SET balance = balance + $1, attempts = attempts - $2 WHERE id = $3", sql)
+	assert.Equal(t, []any{10, 1, "a1"}, args)
+}
+
+func TestCond_NotIn(t *testing.T) {
+	sql, args, err := Cond.NotIn("id", 1, 2, 3).ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "id NOT IN (?, ?, ?)", sql)
+	assert.Equal(t, []any{1, 2, 3}, args)
+
+	sql, args, err = Cond.NotIn("id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "1=1", sql)
+	assert.Empty(t, args)
+}
+
+func TestCond_NotLike(t *testing.T) {
+	sql, args, err := Cond.NotLike("name", "%bot%").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "name NOT LIKE ?", sql)
+	assert.Equal(t, []any{"%bot%"}, args)
+}
+
+func TestCond_NotBetween(t *testing.T) {
+	sql, args, err := Cond.NotBetween("age", 18, 65).ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "age NOT BETWEEN ? AND ?", sql)
+	assert.Equal(t, []any{18, 65}, args)
+}
+
+func TestCond_Column(t *testing.T) {
+	sql, args, err := Cond.Column("updated_at", ">", "created_at").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "updated_at > created_at", sql)
+	assert.Empty(t, args)
+
+	_, _, err = Cond.Column("a", "OR 1=1 --", "b").ToSQL()
+	assert.Error(t, err)
+}
+
+func TestSelectBuilder_Distinct(t *testing.T) {
+	sb := SelectBuilder{data: selectData{columns: []string{"email"}, from: "users"}}.Distinct()
+	sql, _, err := sb.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT DISTINCT email FROM users", sql)
+
+	sbAll := SelectBuilder{data: selectData{from: "users"}}.Distinct()
+	sql, _, err = sbAll.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT DISTINCT * FROM users", sql)
+}
+
+func TestSelectBuilder_ColumnsReselect(t *testing.T) {
+	base := SelectBuilder{data: selectData{columns: []string{"id"}, from: "users"}}
+	expanded := base.Columns("name", "email")
+	sql, _, err := expanded.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT id, name, email FROM users", sql)
+	sqlBase, _, err := base.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT id FROM users", sqlBase)
+
+	replaced := base.Reselect("name")
+	sql, _, err = replaced.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT name FROM users", sql)
+}

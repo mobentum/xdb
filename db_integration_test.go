@@ -50,7 +50,9 @@ func TestIntegration_Select_One_NotFound(t *testing.T) {
 		WithArgs("missing").
 		WillReturnError(sql.ErrNoRows)
 
-	var u struct{ ID string `db:"id"` }
+	var u struct {
+		ID string `db:"id"`
+	}
 	err := d.Select("id").From("users").Where(xdb.Cond.Eq("id", "missing")).One(context.Background(), &u)
 	assert.ErrorIs(t, err, xdb.ErrNotFound)
 }
@@ -560,7 +562,9 @@ func TestIntegration_TxDB_RawAll(t *testing.T) {
 	mock.ExpectCommit()
 
 	err := d.Tx(context.Background(), func(tx *xdb.TxDB) error {
-		var all []struct{ ID string `db:"id"` }
+		var all []struct {
+			ID string `db:"id"`
+		}
 		err := tx.RawAll(context.Background(), &all, "SELECT id FROM txdata ORDER BY id")
 		require.NoError(t, err)
 		assert.Len(t, all, 2)
@@ -610,4 +614,113 @@ func TestIntegration_CTE(t *testing.T) {
 		All(context.Background(), &results)
 	require.NoError(t, err)
 	assert.Len(t, results, 2)
+}
+
+func TestIntegration_InsertGetID_Postgres(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectQuery(`INSERT INTO users \(name\) VALUES \(\$1\) RETURNING id`).
+		WithArgs("Alice").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(42))
+
+	id, err := d.Insert("users").Columns("name").Values("Alice").InsertGetID(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(42), id)
+}
+
+func TestIntegration_InsertGetID_MySQL(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	d := xdb.WrapWithDialect(sqlx.NewDb(sqlDB, "mysql"), xdb.MySQL())
+	defer d.Close()
+
+	mock.ExpectExec(`INSERT INTO users \(name\) VALUES \(\?\)`).
+		WithArgs("Alice").
+		WillReturnResult(sqlmock.NewResult(42, 1))
+
+	id, err := d.Insert("users").Columns("name").Values("Alice").InsertGetID(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(42), id)
+}
+
+func TestIntegration_InsertGetID_SQLite(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	d := xdb.WrapWithDialect(sqlx.NewDb(sqlDB, "sqlite3"), xdb.SQLite())
+	defer d.Close()
+
+	mock.ExpectExec(`INSERT INTO users \(name\) VALUES \(\?\)`).
+		WithArgs("Alice").
+		WillReturnResult(sqlmock.NewResult(42, 1))
+
+	id, err := d.Insert("users").Columns("name").Values("Alice").InsertGetIDColumn(context.Background(), "id")
+	require.NoError(t, err)
+	assert.Equal(t, int64(42), id)
+}
+
+func TestIntegration_Value(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectQuery(`SELECT name FROM users WHERE id = \$1 LIMIT 1`).
+		WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("Alice"))
+
+	name, err := xdb.Value[string](context.Background(),
+		d.Select("id").From("users").Where(xdb.Cond.Eq("id", "u1")), "name")
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+}
+
+func TestIntegration_Pluck(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectQuery(`SELECT name FROM users ORDER BY name ASC`).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("Alice").AddRow("Bob"))
+
+	names, err := xdb.Pluck[string](context.Background(),
+		d.Select("id").From("users").OrderBy("name", xdb.ASC), "name")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Alice", "Bob"}, names)
+}
+
+func TestIntegration_Aggregates(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+	base := func() xdb.SelectBuilder {
+		return d.Select("id").From("orders").
+			Where(xdb.Cond.Eq("user_id", "u1")).
+			OrderBy("id", xdb.ASC).Limit(10)
+	}
+
+	mock.ExpectQuery(`SELECT SUM\(amount\) FROM orders WHERE user_id = \$1`).
+		WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(150))
+	sum, err := xdb.Sum[int](ctx, base(), "amount")
+	require.NoError(t, err)
+	assert.Equal(t, 150, sum)
+
+	mock.ExpectQuery(`SELECT AVG\(amount\) FROM orders WHERE user_id = \$1`).
+		WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"avg"}).AddRow(50))
+	avg, err := xdb.Avg[int](ctx, base(), "amount")
+	require.NoError(t, err)
+	assert.Equal(t, 50, avg)
+
+	mock.ExpectQuery(`SELECT MIN\(amount\) FROM orders WHERE user_id = \$1`).
+		WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(10))
+	min, err := xdb.Min[int](ctx, base(), "amount")
+	require.NoError(t, err)
+	assert.Equal(t, 10, min)
+
+	mock.ExpectQuery(`SELECT MAX\(amount\) FROM orders WHERE user_id = \$1`).
+		WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(50))
+	max, err := xdb.Max[int](ctx, base(), "amount")
+	require.NoError(t, err)
+	assert.Equal(t, 50, max)
 }

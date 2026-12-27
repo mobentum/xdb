@@ -151,6 +151,58 @@ func (p inPred) ToSQL() (string, []any, error) {
 	return p.col + " IN (" + strings.Join(placeholders, ", ") + ")", p.vals, nil
 }
 
+type notInPred struct {
+	col  string
+	vals []any
+}
+
+func (p notInPred) ToSQL() (string, []any, error) {
+	if len(p.vals) == 0 {
+		return "1=1", nil, nil
+	}
+	placeholders := make([]string, len(p.vals))
+	for i := range p.vals {
+		placeholders[i] = "?"
+	}
+	return p.col + " NOT IN (" + strings.Join(placeholders, ", ") + ")", p.vals, nil
+}
+
+type notLikePred struct {
+	col     string
+	pattern string
+}
+
+func (p notLikePred) ToSQL() (string, []any, error) {
+	return p.col + " NOT LIKE ?", []any{p.pattern}, nil
+}
+
+type notBetweenPred struct {
+	col string
+	lo  any
+	hi  any
+}
+
+func (p notBetweenPred) ToSQL() (string, []any, error) {
+	return p.col + " NOT BETWEEN ? AND ?", []any{p.lo, p.hi}, nil
+}
+
+type columnComparePred struct {
+	left  string
+	op    string
+	right string
+}
+
+var columnOperators = map[string]bool{
+	"=": true, "!=": true, "<>": true, ">": true, ">=": true, "<": true, "<=": true,
+}
+
+func (p columnComparePred) ToSQL() (string, []any, error) {
+	if !columnOperators[p.op] {
+		return "", nil, fmt.Errorf("invalid column comparison operator %q", p.op)
+	}
+	return p.left + " " + p.op + " " + p.right, nil, nil
+}
+
 // ── AND / OR ──────────────────────────────────────────────
 
 type andPred struct{ preds []Predicate }
@@ -245,18 +297,28 @@ var Cond = condBuilder{}
 
 type condBuilder struct{}
 
-func (condBuilder) Eq(col string, val any) Predicate   { return eqPred{col: col, val: val} }
-func (condBuilder) NotEq(col string, val any) Predicate { return notEqPred{col: col, val: val} }
-func (condBuilder) Gt(col string, val any) Predicate    { return gtPred{col: col, val: val} }
-func (condBuilder) Lt(col string, val any) Predicate    { return ltPred{col: col, val: val} }
-func (condBuilder) GtOrEq(col string, val any) Predicate { return gtOrEqPred{col: col, val: val} }
-func (condBuilder) LtOrEq(col string, val any) Predicate { return ltOrEqPred{col: col, val: val} }
-func (condBuilder) Like(col, pattern string) Predicate    { return likePred{col: col, pattern: pattern} }
-func (condBuilder) ILike(col, pattern string) Predicate   { return iLikePred{col: col, pattern: pattern} }
-func (condBuilder) IsNull(col string) Predicate           { return isNullPred{col: col} }
-func (condBuilder) IsNotNull(col string) Predicate        { return isNotNullPred{col: col} }
-func (condBuilder) In(col string, vals ...any) Predicate   { return inPred{col: col, vals: vals} }
-func (condBuilder) Raw(sql string, args ...any) Predicate  { return exprPred{sql: sql, args: args} }
+func (condBuilder) Eq(col string, val any) Predicate        { return eqPred{col: col, val: val} }
+func (condBuilder) NotEq(col string, val any) Predicate     { return notEqPred{col: col, val: val} }
+func (condBuilder) Gt(col string, val any) Predicate        { return gtPred{col: col, val: val} }
+func (condBuilder) Lt(col string, val any) Predicate        { return ltPred{col: col, val: val} }
+func (condBuilder) GtOrEq(col string, val any) Predicate    { return gtOrEqPred{col: col, val: val} }
+func (condBuilder) LtOrEq(col string, val any) Predicate    { return ltOrEqPred{col: col, val: val} }
+func (condBuilder) Like(col, pattern string) Predicate      { return likePred{col: col, pattern: pattern} }
+func (condBuilder) ILike(col, pattern string) Predicate     { return iLikePred{col: col, pattern: pattern} }
+func (condBuilder) IsNull(col string) Predicate             { return isNullPred{col: col} }
+func (condBuilder) IsNotNull(col string) Predicate          { return isNotNullPred{col: col} }
+func (condBuilder) In(col string, vals ...any) Predicate    { return inPred{col: col, vals: vals} }
+func (condBuilder) NotIn(col string, vals ...any) Predicate { return notInPred{col: col, vals: vals} }
+func (condBuilder) NotLike(col, pattern string) Predicate {
+	return notLikePred{col: col, pattern: pattern}
+}
+func (condBuilder) NotBetween(col string, lo, hi any) Predicate {
+	return notBetweenPred{col: col, lo: lo, hi: hi}
+}
+func (condBuilder) Column(left, op, right string) Predicate {
+	return columnComparePred{left: left, op: op, right: right}
+}
+func (condBuilder) Raw(sql string, args ...any) Predicate { return exprPred{sql: sql, args: args} }
 
 func (condBuilder) And(preds ...Predicate) Predicate {
 	return andPred{preds: preds}
