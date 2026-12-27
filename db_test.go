@@ -3,6 +3,7 @@ package xdb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
@@ -313,4 +314,326 @@ func TestRender_SQLite_BuilderCondILike(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `SELECT * FROM users WHERE name LIKE ?`, sql)
 	assert.Equal(t, []any{"%John%"}, args)
+}
+
+func TestResolveDialect_Postgres(t *testing.T) {
+	d := resolveDialect("postgres")
+	assert.Equal(t, "postgres", d.DriverName())
+	assert.True(t, d.SupportsReturning())
+	assert.True(t, d.SupportsOnConflict())
+	assert.Equal(t, `"users"`, d.QuoteIdent("users"))
+}
+
+func TestResolveDialect_Pgx(t *testing.T) {
+	d := resolveDialect("pgx")
+	assert.Equal(t, "postgres", d.DriverName())
+}
+
+func TestResolveDialect_MySQL(t *testing.T) {
+	d := resolveDialect("mysql")
+	assert.Equal(t, "mysql", d.DriverName())
+	assert.False(t, d.SupportsReturning())
+	assert.True(t, d.SupportsOnConflict())
+	assert.Equal(t, "`users`", d.QuoteIdent("users"))
+}
+
+func TestResolveDialect_MariaDB(t *testing.T) {
+	d := resolveDialect("mariadb")
+	assert.Equal(t, "mysql", d.DriverName())
+}
+
+func TestResolveDialect_SQLite(t *testing.T) {
+	d := resolveDialect("sqlite3")
+	assert.Equal(t, "sqlite3", d.DriverName())
+	assert.True(t, d.SupportsReturning())
+	assert.True(t, d.SupportsOnConflict())
+	assert.Equal(t, `"users"`, d.QuoteIdent("users"))
+}
+
+func TestResolveDialect_Unknown_DefaultsToPostgres(t *testing.T) {
+	d := resolveDialect("unknown")
+	assert.Equal(t, "postgres", d.DriverName())
+}
+
+func TestPostgresDialect_ILike(t *testing.T) {
+	d := postgresDialect{}
+	p := d.ILike("name", "%john%")
+	sql, args, err := p.ToSQL()
+	assert.NoError(t, err)
+	assert.Contains(t, sql, "ILIKE")
+	assert.Len(t, args, 1)
+	assert.Equal(t, "%john%", args[0])
+}
+
+func TestMySQLDialect_ILike(t *testing.T) {
+	d := mysqlDialect{}
+	p := d.ILike("name", "%John%")
+	sql, args, err := p.ToSQL()
+	assert.NoError(t, err)
+	assert.Contains(t, sql, "LOWER(name)")
+	assert.Contains(t, sql, "LIKE")
+	assert.Len(t, args, 1)
+	assert.Equal(t, "%john%", args[0])
+}
+
+func TestSQLiteDialect_ILike(t *testing.T) {
+	d := sqliteDialect{}
+	p := d.ILike("email", "%GMAIL%")
+	sql, args, err := p.ToSQL()
+	assert.NoError(t, err)
+	// SQLite has no ILIKE keyword; its LIKE is case-insensitive for ASCII.
+	assert.Contains(t, sql, "LIKE")
+	assert.NotContains(t, sql, "ILIKE")
+	assert.Len(t, args, 1)
+	assert.Equal(t, "%GMAIL%", args[0])
+}
+
+func TestSQLiteDialect_Placeholder(t *testing.T) {
+	pf := sqliteDialect{}.Placeholder()
+	result := pf("WHERE id = ? AND name = ?")
+	assert.Equal(t, "WHERE id = ? AND name = ?", result)
+}
+
+func TestPostgresDialect_Placeholder(t *testing.T) {
+	pf := postgresDialect{}.Placeholder()
+	result := pf("WHERE id = ? AND name = ?")
+	assert.Equal(t, "WHERE id = $1 AND name = $2", result)
+}
+
+func TestMySQLDialect_Placeholder(t *testing.T) {
+	pf := mysqlDialect{}.Placeholder()
+	result := pf("WHERE id = ? AND name = ?")
+	assert.Equal(t, "WHERE id = ? AND name = ?", result)
+}
+
+func TestPostgresDialect_QuoteIdent(t *testing.T) {
+	assert.Equal(t, `"users"`, postgresDialect{}.QuoteIdent("users"))
+	assert.Equal(t, `"user id"`, postgresDialect{}.QuoteIdent("user id"))
+}
+
+func TestMySQLDialect_QuoteIdent(t *testing.T) {
+	assert.Equal(t, "`users`", mysqlDialect{}.QuoteIdent("users"))
+	assert.Equal(t, "`user id`", mysqlDialect{}.QuoteIdent("user id"))
+}
+
+func TestDB_Dialect(t *testing.T) {
+	db := &DB{dialect: postgresDialect{}}
+	assert.Equal(t, "postgres", db.Dialect().DriverName())
+
+	db2 := &DB{dialect: mysqlDialect{}}
+	assert.Equal(t, "mysql", db2.Dialect().DriverName())
+}
+
+func TestErrNotFound(t *testing.T) {
+	assert.NotNil(t, ErrNotFound)
+	assert.NotEmpty(t, ErrNotFound.Error())
+}
+
+func TestErrNoRows(t *testing.T) {
+	assert.NotNil(t, ErrNoRows)
+	assert.NotEmpty(t, ErrNoRows.Error())
+}
+
+func TestErrNotFound_Is(t *testing.T) {
+	assert.True(t, errors.Is(ErrNotFound, ErrNotFound))
+}
+
+func TestErrNoRows_Is(t *testing.T) {
+	assert.True(t, errors.Is(ErrNoRows, ErrNoRows))
+}
+
+func TestErrNotFound_NotEqual_ErrNoRows(t *testing.T) {
+	assert.False(t, errors.Is(ErrNotFound, ErrNoRows))
+}
+
+func TestErrNoRows_NotEqual_ErrNotFound(t *testing.T) {
+	assert.False(t, errors.Is(ErrNoRows, ErrNotFound))
+}
+
+func TestErrNotFound_CustomError_Check(t *testing.T) {
+	err := ErrNotFound
+	assert.True(t, errors.Is(err, ErrNotFound))
+	assert.False(t, errors.Is(err, ErrNoRows))
+}
+
+func TestErrNoRows_CustomError_Check(t *testing.T) {
+	err := ErrNoRows
+	assert.True(t, errors.Is(err, ErrNoRows))
+	assert.False(t, errors.Is(err, ErrNotFound))
+}
+
+func TestErrors_Distinct_Sentinel_Values(t *testing.T) {
+	assert.NotEqual(t, ErrNotFound, ErrNoRows)
+	assert.NotEqual(t, &ErrNotFound, &ErrNoRows)
+}
+
+func TestErrNotFound_ErrorMessage_Content(t *testing.T) {
+	assert.Equal(t, "not found", ErrNotFound.Error())
+}
+
+func TestErrNoRows_ErrorMessage_Content(t *testing.T) {
+	assert.Equal(t, "no rows affected", ErrNoRows.Error())
+}
+
+func TestErrors_Usage_Pattern(t *testing.T) {
+	testError := func(err error) string {
+		if errors.Is(err, ErrNotFound) {
+			return "not found"
+		} else if errors.Is(err, ErrNoRows) {
+			return "no rows affected"
+		}
+		return "other error"
+	}
+
+	assert.Equal(t, "not found", testError(ErrNotFound))
+	assert.Equal(t, "no rows affected", testError(ErrNoRows))
+}
+
+func TestErrors_AsNilInterface(t *testing.T) {
+	assert.NotNil(t, ErrNotFound)
+	assert.NotNil(t, ErrNoRows)
+}
+
+func TestQueryError_Error_ContainsQueryAndArgs(t *testing.T) {
+	err := &QueryError{
+		Op:   "select.One",
+		SQL:  "SELECT * FROM users WHERE id = $1",
+		Args: []any{42},
+		Err:  assert.AnError,
+	}
+	msg := err.Error()
+	assert.Contains(t, msg, "select.One")
+	assert.Contains(t, msg, "SELECT * FROM users WHERE id = $1")
+	assert.Contains(t, msg, "42")
+}
+
+func TestQueryError_Unwrap(t *testing.T) {
+	inner := assert.AnError
+	err := &QueryError{Err: inner}
+	assert.ErrorIs(t, err, inner)
+}
+
+func TestQueryError_Unwrap_Nil(t *testing.T) {
+	err := &QueryError{}
+	assert.NoError(t, err.Unwrap())
+}
+
+func TestQueryError_Is_WrapsInner(t *testing.T) {
+	err := &QueryError{Err: ErrNotFound}
+	assert.True(t, errors.Is(err, ErrNotFound))
+}
+
+func TestQueryError_IsNot_WrapsDifferentError(t *testing.T) {
+	err := &QueryError{Err: ErrNotFound}
+	assert.False(t, errors.Is(err, ErrNoRows))
+}
+
+func TestQueryError_As(t *testing.T) {
+	inner := assert.AnError
+	err := &QueryError{Err: inner}
+	var target *QueryError
+	assert.True(t, errors.As(err, &target))
+	assert.Equal(t, err, target)
+}
+
+func TestTranslateError_DuplicateKey_Postgres(t *testing.T) {
+	err := translateError(fmt.Errorf("pq: duplicate key value violates unique constraint \"users_pkey\""))
+	assert.ErrorIs(t, err, ErrDuplicateKey)
+}
+
+func TestTranslateError_DuplicateKey_MySQL(t *testing.T) {
+	err := translateError(fmt.Errorf("Error 1062: Duplicate entry 'alice@x.com' for key 'users.email'"))
+	assert.ErrorIs(t, err, ErrDuplicateKey)
+}
+
+func TestTranslateError_DuplicateKey_SQLite(t *testing.T) {
+	err := translateError(fmt.Errorf("UNIQUE constraint failed: users.email"))
+	assert.ErrorIs(t, err, ErrDuplicateKey)
+}
+
+func TestTranslateError_ForeignKey_Postgres(t *testing.T) {
+	err := translateError(fmt.Errorf("pq: insert or update on table \"orders\" violates foreign key constraint \"orders_user_id_fkey\""))
+	assert.ErrorIs(t, err, ErrForeignKeyViolation)
+}
+
+func TestTranslateError_ForeignKey_SQLite(t *testing.T) {
+	err := translateError(fmt.Errorf("FOREIGN KEY constraint failed"))
+	assert.ErrorIs(t, err, ErrForeignKeyViolation)
+}
+
+func TestTranslateError_Serialization(t *testing.T) {
+	err := translateError(fmt.Errorf("pq: could not serialize access due to concurrent update"))
+	assert.ErrorIs(t, err, ErrSerialization)
+}
+
+func TestTranslateError_Unknown(t *testing.T) {
+	orig := fmt.Errorf("some random error")
+	err := translateError(orig)
+	assert.Same(t, orig, err)
+}
+
+func TestTranslateError_Nil(t *testing.T) {
+	assert.Nil(t, translateError(nil))
+}
+
+func TestTranslateError_IsAccessibleThroughQueryError(t *testing.T) {
+	// Simulate what happens in execContext.wrapErr
+	inner := fmt.Errorf("pq: duplicate key value violates unique constraint")
+	translated := translateError(inner)
+	qe := &QueryError{Op: "test", SQL: "", Args: nil, Err: translated}
+	assert.ErrorIs(t, qe, ErrDuplicateKey)
+}
+
+func TestQueryError_EmptyOp(t *testing.T) {
+	err := &QueryError{SQL: "SELECT 1", Err: assert.AnError}
+	msg := err.Error()
+	assert.Contains(t, msg, "SELECT 1")
+	assert.NotContains(t, msg, "<nil>")
+}
+
+func TestDBSystemAndQueryOperation(t *testing.T) {
+	assert.Equal(t, "postgresql", dbSystem("postgres"))
+	assert.Equal(t, "postgresql", dbSystem("pgx"))
+	assert.Equal(t, "mysql", dbSystem("mysql"))
+	assert.Equal(t, "mysql", dbSystem("mariadb"))
+	assert.Equal(t, "sqlite", dbSystem("sqlite3"))
+	assert.Equal(t, "SELECT", queryOperation("  select * from users"))
+	assert.Equal(t, "INSERT", queryOperation("INSERT INTO t VALUES (1)"))
+	assert.Equal(t, "", queryOperation("   "))
+}
+
+func TestMigrationURL_Postgres(t *testing.T) {
+	d := &DB{dialect: postgresDialect{}, dsn: "postgres://user:pass@localhost:5432/db?sslmode=disable"}
+	assert.Equal(t, "postgres://user:pass@localhost:5432/db?sslmode=disable", d.migrationURL(MigrateOptions{}))
+}
+
+func TestMigrationURL_SQLite(t *testing.T) {
+	d := &DB{dialect: sqliteDialect{}, dsn: "/tmp/xdb_test.db"}
+	url := d.migrationURL(MigrateOptions{})
+	// "sqlite3:///" plus the absolute path (already absolute here).
+	assert.Equal(t, "sqlite3:////tmp/xdb_test.db", url)
+}
+
+func TestMigrationURL_MySQL(t *testing.T) {
+	d := &DB{dialect: mysqlDialect{}, dsn: "xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true&multiStatements=true"}
+	url := d.migrationURL(MigrateOptions{})
+	assert.Equal(t, "mysql://xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true&multiStatements=true", url)
+}
+
+func TestMigrationURL_CustomTable(t *testing.T) {
+	d := &DB{dialect: mysqlDialect{}, dsn: "xdb:xdb@tcp(127.0.0.1:3306)/xdb_test"}
+	url := d.migrationURL(MigrateOptions{Table: "my_migrations"})
+	assert.Equal(t, "mysql://xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?x-migrations-table=my_migrations", url)
+}
+
+func TestMigrationURL_CustomTable_AppendsQuery(t *testing.T) {
+	d := &DB{dialect: mysqlDialect{}, dsn: "xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true"}
+	url := d.migrationURL(MigrateOptions{Table: "my_migrations"})
+	assert.Equal(t, "mysql://xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true&x-migrations-table=my_migrations", url)
+}
+
+func TestMigrationURL_CustomTable_URLEncoded(t *testing.T) {
+	d := &DB{dialect: postgresDialect{}, dsn: "postgres://user:pass@localhost:5432/db?sslmode=disable"}
+	url := d.migrationURL(MigrateOptions{Table: "app migrations"})
+	require.Contains(t, url, "x-migrations-table=app+migrations")
 }

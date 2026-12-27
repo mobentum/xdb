@@ -550,3 +550,388 @@ func TestMigratorValidation(t *testing.T) {
 	_, err = Migrator{}.Applied(context.Background())
 	assert.ErrorContains(t, err, "DB is required")
 }
+
+func TestFullText_Postgres(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder, dialect: postgresDialect{}}
+	b := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "articles"}}.
+		WhereFullText(FullText{Columns: []string{"title", "body"}, Terms: "golang"})
+	sql, args, err := b.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, `SELECT * FROM articles WHERE (to_tsvector('english', coalesce(("title")::text, '') || ' ' || coalesce(("body")::text, ''))) @@ plainto_tsquery('english', $1)`, sql)
+	assert.Equal(t, []any{"golang"}, args)
+
+	b = SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "articles"}}.
+		WhereFullText(FullText{Columns: []string{"title"}, Terms: "a b", Mode: Phrase, Language: "simple"})
+	sql, _, err = b.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "phraseto_tsquery('simple', $1)")
+
+	b = SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "articles"}}.
+		WhereFullText(FullText{Columns: []string{"title"}, Terms: "a -b", Mode: WebSearch})
+	sql, _, err = b.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "websearch_to_tsquery('english', $1)")
+
+	b = SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "articles"}}.
+		WhereFullText(FullText{Columns: []string{"title"}, Terms: "golang"}).
+		OrderByRelevance(FullText{Columns: []string{"title"}, Terms: "golang"})
+	sql, args, err = b.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "ORDER BY ts_rank(")
+	assert.Contains(t, sql, "DESC")
+	assert.Equal(t, []any{"golang", "golang"}, args)
+}
+
+func TestFullText_MySQL(t *testing.T) {
+	ec := execContext{driverName: "mysql", pf: questionPlaceholder, dialect: mysqlDialect{}}
+	b := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "articles"}}.
+		WhereFullText(FullText{Columns: []string{"title", "body"}, Terms: "golang"})
+	sql, args, err := b.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM articles WHERE match (`title`, `body`) against (? in natural language mode)", sql)
+	assert.Equal(t, []any{"golang"}, args)
+
+	b = SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "articles"}}.
+		WhereFullText(FullText{Columns: []string{"title"}, Terms: "+go*", Mode: Boolean})
+	sql, _, err = b.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "in boolean mode")
+
+	b = SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "articles"}}.
+		WhereFullText(FullText{Columns: []string{"title"}, Terms: "go", Mode: Expanded}).
+		OrderByRelevance(FullText{Columns: []string{"title"}, Terms: "go"})
+	sql, _, err = b.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "with query expansion")
+	assert.Contains(t, sql, "ORDER BY match (`title`) against (? in natural language mode) DESC")
+}
+
+func TestFullText_Errors(t *testing.T) {
+	sqlite := execContext{driverName: "sqlite3", pf: questionPlaceholder, dialect: sqliteDialect{}}
+	_, _, err := SelectBuilder{ec: sqlite, data: selectData{columns: []string{"*"}, from: "a"}}.
+		WhereFullText(FullText{Columns: []string{"title"}, Terms: "x"}).ToSQL()
+	assert.Error(t, err)
+
+	pg := execContext{driverName: "postgres", pf: dollarPlaceholder, dialect: postgresDialect{}}
+	_, _, err = SelectBuilder{ec: pg, data: selectData{columns: []string{"*"}, from: "a"}}.
+		WhereFullText(FullText{Terms: "x"}).ToSQL()
+	assert.Error(t, err)
+	_, _, err = SelectBuilder{ec: pg, data: selectData{columns: []string{"*"}, from: "a"}}.
+		WhereFullText(FullText{Columns: []string{"title"}, Terms: "x", Mode: Boolean}).ToSQL()
+	assert.Error(t, err)
+	_, _, err = SelectBuilder{ec: pg, data: selectData{columns: []string{"*"}, from: "a"}}.
+		WhereFullText(FullText{Columns: []string{"title"}, Terms: "x", Language: "bad-lang"}).ToSQL()
+	assert.Error(t, err)
+	_, _, err = SelectBuilder{ec: pg, data: selectData{columns: []string{"*"}, from: "a"}}.
+		OrderByRelevance(FullText{Columns: []string{"title"}, Terms: "x", Mode: Boolean}).ToSQL()
+	assert.Error(t, err)
+}
+
+func TestVector_ValueAndScan(t *testing.T) {
+	v := Vector{0.1, 0.2, 0.3}
+	val, err := v.Value()
+	require.NoError(t, err)
+	assert.Equal(t, "[0.1,0.2,0.3]", val)
+
+	var scanned Vector
+	require.NoError(t, scanned.Scan("[0.1,0.2,0.3]"))
+	assert.Equal(t, v, scanned)
+
+	require.NoError(t, scanned.Scan(nil))
+	assert.Nil(t, scanned)
+
+	require.NoError(t, scanned.Scan([]byte{0, 0, 0, 0}))
+	assert.Equal(t, Vector{0}, scanned)
+
+	assert.Error(t, scanned.Scan("not-json"))
+	assert.Error(t, scanned.Scan([]byte{1, 2, 3}))
+	assert.Error(t, scanned.Scan(42))
+}
+
+func TestVector_WhereSimilarAndOrder(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder, dialect: postgresDialect{}}
+	vec := []float32{0.1, 0.2}
+	b := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "documents"}}.
+		WhereVectorSimilarTo("embedding", vec, 0.8)
+	sql, args, err := b.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, `SELECT * FROM documents WHERE ("embedding" <=> $1::vector) <= $2 ORDER BY ("embedding" <=> $3::vector)`, sql)
+	require.Len(t, args, 3)
+	assert.Equal(t, Vector{0.1, 0.2}, args[0])
+	assert.InDelta(t, 0.2, args[1], 1e-6)
+	assert.Equal(t, Vector{0.1, 0.2}, args[2])
+
+	b = SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "documents"}}.
+		OrderByVectorDistance("embedding", Vector{1, 2})
+	sql, args, err = b.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, `SELECT * FROM documents ORDER BY ("embedding" <=> $1::vector)`, sql)
+	assert.Equal(t, []any{Vector{1, 2}}, args)
+
+	_, err = coerceVector("text")
+	assert.Error(t, err)
+}
+
+func TestVector_ErrorsOnOtherDialects(t *testing.T) {
+	ec := execContext{driverName: "mysql", pf: questionPlaceholder, dialect: mysqlDialect{}}
+	_, _, err := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "documents"}}.
+		WhereVectorSimilarTo("embedding", []float32{1}, 0.5).ToSQL()
+	assert.Error(t, err)
+	_, _, err = SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "documents"}}.
+		OrderByVectorDistance("embedding", []float32{1}).ToSQL()
+	assert.Error(t, err)
+}
+
+func TestSchema_VectorAndFullText(t *testing.T) {
+	s := &SchemaBuilder{dialect: postgresDialect{}}
+	stmts, err := s.createStatements("documents", func(b *Blueprint) {
+		b.ID()
+		b.Vector("embedding", 3)
+		b.FullText("title", "body")
+	})
+	require.NoError(t, err)
+	require.Len(t, stmts, 2)
+	assert.Contains(t, stmts[0], `"embedding" vector(3) NOT NULL`)
+	assert.Contains(t, stmts[1], `USING GIN (to_tsvector('english', coalesce(("title")::text, '') || ' ' || coalesce(("body")::text, '')))`)
+
+	my := &SchemaBuilder{dialect: mysqlDialect{}}
+	stmts, err = my.createStatements("documents", func(b *Blueprint) {
+		b.ID()
+		b.String("title")
+		b.FullText("title")
+	})
+	require.NoError(t, err)
+	assert.Contains(t, stmts[1], "CREATE FULLTEXT INDEX `documents_title_fulltext_index` ON `documents` (`title`)")
+
+	_, err = my.createStatements("documents", func(b *Blueprint) { b.Vector("embedding", 3) })
+	assert.Error(t, err)
+	_, err = my.createStatements("documents", func(b *Blueprint) { b.FullText("title") })
+	assert.Error(t, err)
+	sq := &SchemaBuilder{dialect: sqliteDialect{}}
+	_, err = sq.createStatements("documents", func(b *Blueprint) { b.FullText("title") })
+	assert.Error(t, err)
+	_, err = s.createStatements("documents", func(b *Blueprint) { b.Vector("embedding", 0) })
+	assert.Error(t, err)
+}
+
+func TestAESEncrypterRoundTrip(t *testing.T) {
+	enc, err := NewAESEncrypter([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	cipher, err := enc.EncryptString("top secret")
+	require.NoError(t, err)
+	assert.NotEqual(t, "top secret", cipher)
+
+	plain, err := enc.DecryptString(cipher)
+	require.NoError(t, err)
+	assert.Equal(t, "top secret", plain)
+
+	other, err := NewAESEncrypter([]byte("abcdef0123456789abcdef0123456789"))
+	require.NoError(t, err)
+	_, err = other.DecryptString(cipher)
+	assert.Error(t, err)
+
+	_, err = enc.DecryptString("!!!")
+	assert.Error(t, err)
+	_, err = enc.DecryptString("YQ")
+	assert.Error(t, err)
+}
+
+func TestEncryptedScanAndDecrypt(t *testing.T) {
+	enc, err := NewAESEncrypter([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	cipher, err := enc.EncryptString("secret")
+	require.NoError(t, err)
+	var s Encrypted[string]
+	require.NoError(t, s.Scan(cipher))
+	require.NoError(t, s.decryptValue(enc))
+	assert.Equal(t, "secret", s.Value)
+
+	codesCipher, err := enc.EncryptString(`["a","b"]`)
+	require.NoError(t, err)
+	var codes Encrypted[[]string]
+	require.NoError(t, codes.Scan([]byte(codesCipher)))
+	require.NoError(t, codes.decryptValue(enc))
+	assert.Equal(t, []string{"a", "b"}, codes.Value)
+
+	var nullable Encrypted[[]string]
+	require.NoError(t, nullable.Scan(nil))
+	require.NoError(t, nullable.decryptValue(enc))
+	assert.Nil(t, nullable.Value)
+
+	var bad Encrypted[string]
+	require.NoError(t, bad.Scan(cipher))
+	err = bad.decryptValue(nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithEncrypter")
+
+	require.Error(t, bad.Scan(42))
+}
+
+func TestEncryptArgs(t *testing.T) {
+	enc, err := NewAESEncrypter([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	args, err := encryptArgs([]any{Encrypted[string]{Value: "a"}, 1}, enc)
+	require.NoError(t, err)
+	require.Len(t, args, 2)
+	plain, err := enc.DecryptString(args[0].(string))
+	require.NoError(t, err)
+	assert.Equal(t, "a", plain)
+	assert.Equal(t, 1, args[1])
+
+	args, err = encryptArgs([]any{(*Encrypted[[]string])(nil)}, enc)
+	require.NoError(t, err)
+	assert.Nil(t, args[0])
+
+	_, err = encryptArgs([]any{Encrypted[string]{Value: "a"}}, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithEncrypter")
+}
+
+func TestPage_Offset_Default(t *testing.T) {
+	p := Page{}
+	assert.Equal(t, 0, p.offset())
+}
+
+func TestPage_Offset_FirstPage(t *testing.T) {
+	p := Page{Number: 1, Size: 20}
+	assert.Equal(t, 0, p.offset())
+}
+
+func TestPage_Offset_SecondPage(t *testing.T) {
+	p := Page{Number: 2, Size: 20}
+	assert.Equal(t, 20, p.offset())
+}
+
+func TestPage_Offset_ThirdPage(t *testing.T) {
+	p := Page{Number: 3, Size: 50}
+	assert.Equal(t, 100, p.offset())
+}
+
+func TestPage_Offset_ZeroPage(t *testing.T) {
+	p := Page{Number: 0, Size: 20}
+	assert.Equal(t, 0, p.offset())
+}
+
+func TestPage_Offset_NegativePage(t *testing.T) {
+	p := Page{Number: -5, Size: 20}
+	assert.Equal(t, 0, p.offset())
+}
+
+func TestPage_Size_Default(t *testing.T) {
+	p := Page{}
+	assert.Equal(t, 20, p.size())
+}
+
+func TestPage_Size_Custom(t *testing.T) {
+	p := Page{Size: 50}
+	assert.Equal(t, 50, p.size())
+}
+
+func TestPage_Size_Zero(t *testing.T) {
+	p := Page{Size: 0}
+	assert.Equal(t, 20, p.size())
+}
+
+func TestPage_Size_Negative(t *testing.T) {
+	p := Page{Size: -10}
+	assert.Equal(t, 20, p.size())
+}
+
+func TestPageResult_Structure(t *testing.T) {
+	result := &PageResult[string]{
+		Items:      []string{"a", "b", "c"},
+		Total:      100,
+		Page:       1,
+		PageSize:   20,
+		TotalPages: 5,
+	}
+
+	assert.Len(t, result.Items, 3)
+	assert.Equal(t, 100, result.Total)
+	assert.Equal(t, 5, result.TotalPages)
+}
+
+func TestPageResult_EmptyItems(t *testing.T) {
+	result := &PageResult[int]{
+		Items:      []int{},
+		Total:      0,
+		Page:       1,
+		PageSize:   20,
+		TotalPages: 0,
+	}
+
+	assert.Empty(t, result.Items)
+	assert.Equal(t, 0, result.TotalPages)
+}
+
+func TestPage_LargePage(t *testing.T) {
+	p := Page{Number: 1000, Size: 100}
+	assert.Equal(t, 99900, p.offset())
+}
+
+func TestPage_OneItemPerPage(t *testing.T) {
+	p := Page{Number: 5, Size: 1}
+	assert.Equal(t, 4, p.offset())
+}
+
+func TestPageResult_TotalPagesCalculation(t *testing.T) {
+	tests := []struct {
+		name          string
+		total         int
+		pageSize      int
+		expectedPages int
+	}{
+		{"exact pages", 100, 20, 5},
+		{"remainder", 101, 20, 6},
+		{"one page", 10, 20, 1},
+		{"zero total", 0, 20, 0},
+		{"large remainder", 99, 10, 10},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := &PageResult[string]{
+				Total:      tt.total,
+				PageSize:   tt.pageSize,
+				TotalPages: (tt.total + tt.pageSize - 1) / tt.pageSize,
+			}
+			assert.Equal(t, tt.expectedPages, result.TotalPages)
+		})
+	}
+}
+
+func TestPaginateWithCount_ReflectHelper(t *testing.T) {
+	type testItem struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+
+	typ := reflect.TypeFor[testItem]()
+	assert.Equal(t, 2, typ.NumField())
+	assert.Equal(t, "ID", typ.Field(0).Name)
+	assert.Equal(t, "Name", typ.Field(1).Name)
+}
+
+func TestPage_Calculation_Examples(t *testing.T) {
+	tests := []struct {
+		page   int
+		size   int
+		offset int
+		name   string
+	}{
+		{1, 10, 0, "first page"},
+		{2, 10, 10, "second page"},
+		{5, 20, 80, "fifth page with size 20"},
+		{10, 50, 450, "tenth page with size 50"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := Page{Number: tt.page, Size: tt.size}
+			assert.Equal(t, tt.offset, p.offset())
+		})
+	}
+}

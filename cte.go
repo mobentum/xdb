@@ -2,6 +2,19 @@ package xdb
 
 import "strings"
 
+func (b SelectBuilder) WithCTE(name, sql string, args ...any) SelectBuilder {
+	b.ctes = append(b.ctes, CTE{name: name, sql: sql, args: args})
+	return b
+}
+
+func (b SelectBuilder) WithSelectCTE(name string, sb SelectBuilder) SelectBuilder {
+	sql, args, err := sb.ToSQL()
+	if err != nil {
+		return b
+	}
+	return b.WithCTE(name, sql, args...)
+}
+
 // CTE represents a single Common Table Expression (WITH clause).
 type CTE struct {
 	name string

@@ -1,6 +1,7 @@
 package xdb
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -233,4 +234,300 @@ func TestCondPredicates_AreImmutable(t *testing.T) {
 	require.NoError(t, err2)
 	assert.Equal(t, sql1, sql2)
 	assert.Equal(t, args1, args2)
+}
+
+func TestJSONPath_ToSQL_Dialects(t *testing.T) {
+	tests := []struct {
+		name    string
+		driver  string
+		pf      placeholderFormat
+		want    string
+		wantArg string
+	}{
+		{
+			name:    "postgres",
+			driver:  "postgres",
+			pf:      dollarPlaceholder,
+			want:    "SELECT * FROM users WHERE (data #>> '{user,name}') = $1",
+			wantArg: "Alice",
+		},
+		{
+			name:    "mysql",
+			driver:  "mysql",
+			pf:      questionPlaceholder,
+			want:    "SELECT * FROM users WHERE JSON_UNQUOTE(JSON_EXTRACT(data, '$.user.name')) = ?",
+			wantArg: "Alice",
+		},
+		{
+			name:    "sqlite",
+			driver:  "sqlite3",
+			pf:      questionPlaceholder,
+			want:    "SELECT * FROM users WHERE json_extract(data, '$.user.name') = ?",
+			wantArg: "Alice",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ec := execContext{driverName: tt.driver, pf: tt.pf}
+			sb := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "users"}}.
+				Where(Cond.JsonPath("data", "user.name").Eq("Alice"))
+			sql, args, err := sb.ToSQL()
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, sql)
+			assert.Equal(t, []any{tt.wantArg}, args)
+		})
+	}
+}
+
+func TestJSONPath_ArrayPathAndMethods(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder}
+	sb := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "users"}}.
+		Where(Cond.JsonPath("data", "$.items[0].name").Eq("x")).
+		Where(Cond.JsonPath("data", "meta.tags").Like("go%")).
+		Where(Cond.JsonPath("data", "meta.missing").IsNull()).
+		Where(Cond.JsonPath("data", "meta.id").In(1, 2)).
+		Where(Cond.Eq("active", true))
+	sql, args, err := sb.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM users WHERE (data #>> '{items,0,name}') = $1 AND (data #>> '{meta,tags}') LIKE $2 AND (data #>> '{meta,missing}') IS NULL AND (data #>> '{meta,id}') IN ($3, $4) AND active = $5", sql)
+	assert.Equal(t, []any{"x", "go%", 1, 2, true}, args)
+}
+
+func TestJSONText_Select(t *testing.T) {
+	tests := []struct {
+		driver string
+		pf     placeholderFormat
+		want   string
+	}{
+		{"postgres", dollarPlaceholder, "SELECT (data #>> '{user,name}') AS name FROM users"},
+		{"mysql", questionPlaceholder, "SELECT JSON_UNQUOTE(JSON_EXTRACT(data, '$.user.name')) AS name FROM users"},
+		{"sqlite3", questionPlaceholder, "SELECT json_extract(data, '$.user.name') AS name FROM users"},
+	}
+	for _, tt := range tests {
+		ec := execContext{driverName: tt.driver, pf: tt.pf}
+		sb := SelectBuilder{ec: ec, data: selectData{
+			columns: []string{JSONText("data", "user.name") + " AS name"},
+			from:    "users",
+		}}
+		sql, _, err := sb.ToSQL()
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, sql)
+	}
+}
+
+func TestJSONPath_InvalidPath(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder}
+	sb := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "users"}}.
+		Where(Cond.JsonPath("data", "$.").Eq("x"))
+	_, _, err := sb.ToSQL()
+	assert.Error(t, err)
+}
+
+func TestJSONPath_PredicateVariants(t *testing.T) {
+	ec := execContext{driverName: "sqlite3", pf: questionPlaceholder}
+	preds := []Predicate{
+		Cond.JsonPath("data", "a").NotEq(1),
+		Cond.JsonPath("data", "a").Gt(1),
+		Cond.JsonPath("data", "a").GtOrEq(1),
+		Cond.JsonPath("data", "a").Lt(1),
+		Cond.JsonPath("data", "a").LtOrEq(1),
+		Cond.JsonPath("data", "a").IsNotNull(),
+	}
+	for _, p := range preds {
+		sb := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "t"}}.Where(p)
+		sql, _, err := sb.ToSQL()
+		require.NoError(t, err)
+		assert.Contains(t, sql, "json_extract(data, '$.a')")
+	}
+}
+
+func TestCond_Eq(t *testing.T) {
+	pred := Cond.Eq("id", 123)
+	sql, args, err := pred.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "id")
+	assert.Len(t, args, 1)
+	assert.Equal(t, 123, args[0])
+}
+
+func TestCond_NotEq(t *testing.T) {
+	pred := Cond.NotEq("status", "inactive")
+	sql, args, err := pred.ToSQL()
+	require.NoError(t, err)
+	assert.True(t, strings.Contains(sql, "!=") || strings.Contains(sql, "<>"))
+	assert.Len(t, args, 1)
+	assert.Equal(t, "inactive", args[0])
+}
+
+func TestCond_Gt(t *testing.T) {
+	sql, args, err := Cond.Gt("age", 18).ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, ">")
+	assert.Equal(t, []any{18}, args)
+}
+
+func TestCond_Lt(t *testing.T) {
+	sql, args, err := Cond.Lt("price", 100).ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "<")
+	assert.Equal(t, []any{100}, args)
+}
+
+func TestCond_GtOrEq(t *testing.T) {
+	sql, args, err := Cond.GtOrEq("score", 50).ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, ">=")
+	assert.Equal(t, []any{50}, args)
+}
+
+func TestCond_LtOrEq(t *testing.T) {
+	sql, args, err := Cond.LtOrEq("value", 75).ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "<=")
+	assert.Equal(t, []any{75}, args)
+}
+
+func TestCond_Like(t *testing.T) {
+	sql, args, err := Cond.Like("name", "%John%").ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "LIKE")
+	assert.Equal(t, []any{"%John%"}, args)
+}
+
+func TestCond_ILike(t *testing.T) {
+	sql, args, err := Cond.ILike("email", "%gmail%").ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "ILIKE")
+	assert.Equal(t, []any{"%gmail%"}, args)
+}
+
+func TestCond_IsNull(t *testing.T) {
+	sql, args, err := Cond.IsNull("deleted_at").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "deleted_at IS NULL", sql)
+	assert.Empty(t, args)
+}
+
+func TestCond_IsNotNull(t *testing.T) {
+	sql, args, err := Cond.IsNotNull("updated_at").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "updated_at IS NOT NULL", sql)
+	assert.Empty(t, args)
+}
+
+func TestCond_In(t *testing.T) {
+	sql, args, err := Cond.In("status", "active", "pending", "completed").ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "IN")
+	assert.Len(t, args, 3)
+}
+
+func TestCond_In_Empty(t *testing.T) {
+	sql, args, err := Cond.In("id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "1=0", sql)
+	assert.Empty(t, args)
+}
+
+func TestCond_Between(t *testing.T) {
+	sql, args, err := Cond.Between("age", 18, 65).ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, ">=")
+	assert.Contains(t, sql, "<=")
+	assert.Equal(t, []any{18, 65}, args)
+}
+
+func TestCond_And(t *testing.T) {
+	pred := Cond.And(Cond.Eq("status", "active"), Cond.Gt("age", 18))
+	sql, args, err := pred.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "AND")
+	assert.Len(t, args, 2)
+}
+
+func TestCond_And_Empty(t *testing.T) {
+	sql, args, err := Cond.And().ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "1=1", sql)
+	assert.Empty(t, args)
+}
+
+func TestCond_Or(t *testing.T) {
+	pred := Cond.Or(Cond.Eq("role", "admin"), Cond.Eq("role", "moderator"))
+	sql, args, err := pred.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "OR")
+	assert.Len(t, args, 2)
+}
+
+func TestCond_Or_Empty(t *testing.T) {
+	sql, args, err := Cond.Or().ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "1=0", sql)
+	assert.Empty(t, args)
+}
+
+func TestCond_Search(t *testing.T) {
+	pred := Cond.Search("john", "name", "email")
+	sql, args, err := pred.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "ILIKE")
+	assert.Len(t, args, 2)
+	assert.Contains(t, args[0].(string), "john")
+}
+
+func TestCond_Search_NoColumns(t *testing.T) {
+	sql, args, err := Cond.Search("term").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "1=0", sql)
+	assert.Empty(t, args)
+}
+
+func TestCond_Raw(t *testing.T) {
+	sql, args, err := Cond.Raw("col @> ?", `{"tag"}`).ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "@>")
+	assert.Len(t, args, 1)
+}
+
+func TestCond_Nested_And_Or(t *testing.T) {
+	pred := Cond.And(
+		Cond.Eq("status", "active"),
+		Cond.Or(Cond.Eq("role", "admin"), Cond.Eq("role", "moderator")),
+	)
+	sql, args, err := pred.ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "AND")
+	assert.Contains(t, sql, "OR")
+	assert.Len(t, args, 3)
+}
+
+// ── JSONB / Array ──────────────────────────────────────
+
+func TestCond_JsonContains(t *testing.T) {
+	sql, args, err := Cond.JsonContains("metadata", `{"status":"active"}`).ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "metadata @> ?", sql)
+	assert.Equal(t, []any{`{"status":"active"}`}, args)
+}
+
+func TestCond_JsonHasKey(t *testing.T) {
+	sql, args, err := Cond.JsonHasKey("metadata", "description").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "jsonb_exists(metadata, ?)", sql)
+	assert.Equal(t, []any{"description"}, args)
+}
+
+func TestCond_ArrayOverlaps(t *testing.T) {
+	sql, args, err := Cond.ArrayOverlaps("roles", "admin", "editor").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "roles && ARRAY[?,?]", sql)
+	assert.Equal(t, []any{"admin", "editor"}, args)
+}
+
+func TestCond_ArrayContains(t *testing.T) {
+	sql, args, err := Cond.ArrayContains("tags", "go", "database").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "tags @> ARRAY[?,?]", sql)
+	assert.Equal(t, []any{"go", "database"}, args)
 }
