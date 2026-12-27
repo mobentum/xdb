@@ -838,3 +838,115 @@ func TestRealDB_TxRetry(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, exists)
 }
+
+func TestRealDB_SnakeCaseColumns(t *testing.T) {
+	db := testDB(t).WithSnakeCase(true)
+	ctx := context.Background()
+
+	type user struct {
+		ID    string
+		Name  string
+		Email *string
+	}
+	email := "alice@x.com"
+	_, err := db.Insert("users").Struct(user{ID: "u1", Name: "Alice", Email: &email}).Exec(ctx)
+	require.NoError(t, err)
+
+	var got user
+	err = db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &got)
+	require.NoError(t, err)
+	assert.Equal(t, "u1", got.ID)
+	assert.Equal(t, "Alice", got.Name)
+	require.NotNil(t, got.Email)
+	assert.Equal(t, "alice@x.com", *got.Email)
+
+	_, err = db.Update("users").Struct(user{ID: "u1", Name: "Alice Updated"}).Where(xdb.Cond.Eq("id", "u1")).Exec(ctx)
+	require.NoError(t, err)
+	err = db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &got)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice Updated", got.Name)
+}
+
+func TestRealDB_OrderByRaw(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"u1", "u2", "u3"} {
+		_, err := db.Insert("users").Columns("id", "name").Values(id, "User "+id).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	var ids []string
+	err := db.Select("id").From("users").
+		OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", "u2").
+		All(ctx, &ids)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u2", "u1", "u3"}, ids)
+}
+
+func TestRealDB_GoMigrator(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS go_mig_test`)
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS go_mig_migrations`)
+	t.Cleanup(func() {
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS go_mig_test`)
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS go_mig_migrations`)
+	})
+
+	m := xdb.Migrator{
+		DB:    db,
+		Table: "go_mig_migrations",
+		Migrations: []xdb.Migration{
+			{
+				Name: "001_create",
+				Run: func(ctx context.Context, db *xdb.DB) error {
+					_, err := db.RawExec(ctx, `CREATE TABLE go_mig_test (id VARCHAR(255) PRIMARY KEY, name VARCHAR(255))`)
+					return err
+				},
+				Down: func(ctx context.Context, db *xdb.DB) error {
+					_, err := db.RawExec(ctx, `DROP TABLE IF EXISTS go_mig_test`)
+					return err
+				},
+			},
+			{
+				Name: "002_seed",
+				Run: func(ctx context.Context, db *xdb.DB) error {
+					_, err := db.Insert("go_mig_test").Columns("id", "name").Values("g1", "Go").Exec(ctx)
+					return err
+				},
+				Down: func(ctx context.Context, db *xdb.DB) error {
+					_, err := db.Delete("go_mig_test").Where(xdb.Cond.Eq("id", "g1")).Exec(ctx)
+					return err
+				},
+			},
+		},
+	}
+
+	n, err := m.Migrate(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+
+	n, err = m.Migrate(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+
+	applied, err := m.Applied(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"001_create", "002_seed"}, applied)
+
+	count, err := db.Select("1").From("go_mig_test").Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	n, err = m.Rollback(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+
+	applied, err = m.Applied(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, applied)
+
+	_, err = db.Select("1").From("go_mig_test").Count(ctx)
+	assert.Error(t, err)
+}

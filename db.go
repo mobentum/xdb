@@ -10,18 +10,20 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/jmoiron/sqlx/reflectx"
 )
 
 // DBConfig holds connection-pool settings passed to New.
 type DBConfig struct {
-	Driver          string // "postgres" (default), "mysql", "sqlite3"
-	DSN             string
-	MaxOpenConns    int
-	MaxIdleConns    int
-	ConnMaxLifetime time.Duration
-	ConnMaxIdleTime time.Duration
-	Logger          *slog.Logger // optional; defaults to slog.Default()
-	LogQueries      bool         // log all generated queries at Debug level
+	Driver           string // "postgres" (default), "mysql", "sqlite3"
+	DSN              string
+	MaxOpenConns     int
+	MaxIdleConns     int
+	ConnMaxLifetime  time.Duration
+	ConnMaxIdleTime  time.Duration
+	Logger           *slog.Logger // optional; defaults to slog.Default()
+	LogQueries       bool         // log all generated queries at Debug level
+	SnakeCaseColumns bool         // infer snake_case column names for untagged struct fields
 }
 
 // queryExecutor is satisfied by both *sqlx.DB and *sqlx.Tx.
@@ -40,6 +42,7 @@ type execContext struct {
 	pf         placeholderFormat
 	driverName string // "postgres", "mysql", "sqlite3"
 	dialect    Dialect
+	snakeCase  bool
 	logfn      func(ctx context.Context, op, query string, args []any)
 	errfn      func(op string, err error, query string, args []any) error
 }
@@ -187,13 +190,36 @@ type DB struct {
 	pf         placeholderFormat
 	logger     *slog.Logger
 	logQueries bool
+	snakeCase  bool
 	dsn        string   // stored for migration support
 	txOverride *sqlx.Tx // when set, queries use this tx instead of the pool
+}
+
+func snakeMapper() *reflectx.Mapper {
+	return reflectx.NewMapperFunc("db", ColumnName)
+}
+
+func sqlxWithMapper(db *sqlx.DB, snake bool) *sqlx.DB {
+	if db == nil {
+		return nil
+	}
+	wrapped := sqlx.NewDb(db.DB, db.DriverName())
+	if snake {
+		wrapped.Mapper = snakeMapper()
+	} else {
+		wrapped.Mapper = db.Mapper
+	}
+	return wrapped
 }
 
 // WithTx returns a copy of DB that routes all queries through the given transaction.
 func (d *DB) WithTx(tx *sqlx.Tx) *DB {
 	cp := *d
+	if d.snakeCase && tx != nil {
+		txCopy := *tx
+		txCopy.Mapper = snakeMapper()
+		tx = &txCopy
+	}
 	cp.txOverride = tx
 	return &cp
 }
@@ -208,6 +234,7 @@ func (d *DB) ec() execContext {
 		pf:         d.pf,
 		driverName: d.dialect.DriverName(),
 		dialect:    d.dialect,
+		snakeCase:  d.snakeCase,
 		logfn:      d.logQuery,
 		errfn:      d.wrapErr,
 	}
@@ -226,6 +253,9 @@ func New(cfg DBConfig) (*DB, error) {
 	db, err := sqlx.Connect(driver, cfg.DSN)
 	if err != nil {
 		return nil, fmt.Errorf("xdb.New: %w", err)
+	}
+	if cfg.SnakeCaseColumns {
+		db.Mapper = snakeMapper()
 	}
 
 	if cfg.MaxOpenConns > 0 {
@@ -252,6 +282,7 @@ func New(cfg DBConfig) (*DB, error) {
 		pf:         dialect.Placeholder(),
 		logger:     logger,
 		logQueries: cfg.LogQueries,
+		snakeCase:  cfg.SnakeCaseColumns,
 		dsn:        cfg.DSN,
 	}, nil
 }
@@ -267,6 +298,17 @@ func WrapWithDialect(db *sqlx.DB, d Dialect) *DB {
 		pf:      d.Placeholder(),
 		logger:  slog.Default(),
 	}
+}
+
+// WithSnakeCase returns a copy of DB that falls back to snake_case column names
+// for exported struct fields without a db tag, including sqlx scanning.
+func (d *DB) WithSnakeCase(enabled bool) *DB {
+	cp := *d
+	cp.snakeCase = enabled
+	if d.db != nil {
+		cp.db = sqlxWithMapper(d.db, enabled)
+	}
+	return &cp
 }
 
 // Close closes the underlying connection pool.

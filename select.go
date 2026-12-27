@@ -153,6 +153,12 @@ func (b SelectBuilder) OrderBy(col string, dir SortDir) SelectBuilder {
 	return b
 }
 
+// OrderByRaw appends a raw ORDER BY expression with bound arguments.
+func (b SelectBuilder) OrderByRaw(sql string, args ...any) SelectBuilder {
+	b.data = b.data.OrderByRaw(sql, args...)
+	return b
+}
+
 func (b SelectBuilder) Paginate(p Page) SelectBuilder {
 	b.data = b.data.Limit(uint64(p.size())).Offset(uint64(p.offset()))
 	return b
@@ -256,7 +262,7 @@ func (b SelectBuilder) ToSQL() (string, []any, error) {
 // When no columns have been selected, they are inferred from dest's db: tags.
 func (b SelectBuilder) One(ctx context.Context, dest any) error {
 	if len(b.data.columns) == 0 {
-		b.data.columns = columnTags(dest)
+		b.data.columns = columnTagsMode(dest, b.ec.snakeCase)
 	}
 	query, args, err := b.ToSQL()
 	if err != nil {
@@ -283,7 +289,7 @@ func (b SelectBuilder) All(ctx context.Context, dest any) error {
 		if typ.Kind() == reflect.Slice {
 			typ = typ.Elem()
 		}
-		b.data.columns = columnTagsType(typ)
+		b.data.columns = columnTagsTypeMode(typ, b.ec.snakeCase)
 	}
 	query, args, err := b.ToSQL()
 	if err != nil {

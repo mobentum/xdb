@@ -1164,3 +1164,201 @@ func TestIntegration_TxRetry_CanceledContext(t *testing.T) {
 	assert.False(t, called)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestIntegration_SnakeCaseAutoColumns(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	d = d.WithSnakeCase(true)
+
+	mock.ExpectQuery(`SELECT id, user_name FROM users`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_name"}).AddRow("u1", "Alice"))
+
+	var u struct {
+		ID       string
+		UserName string
+	}
+	err := d.Select().From("users").One(context.Background(), &u)
+	require.NoError(t, err)
+	assert.Equal(t, "u1", u.ID)
+	assert.Equal(t, "Alice", u.UserName)
+}
+
+func TestIntegration_OrderByRaw(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectQuery(`SELECT id FROM users ORDER BY CASE WHEN id = \$1 THEN 0 ELSE 1 END, id ASC`).
+		WithArgs("u2").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("u2").AddRow("u1"))
+
+	var ids []string
+	err := d.Select("id").From("users").
+		OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", "u2").
+		All(context.Background(), &ids)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u2", "u1"}, ids)
+}
+
+func TestIntegration_Migrator_Migrate(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS xdb_migrations \(name TEXT PRIMARY KEY, batch INTEGER NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT name FROM xdb_migrations ORDER BY name ASC`).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}))
+	mock.ExpectQuery(`SELECT COALESCE\(MAX\(batch\), 0\) FROM xdb_migrations LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(0))
+	mock.ExpectExec(`CREATE TABLE items \(id TEXT\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO xdb_migrations \(name,batch\) VALUES \(\$1,\$2\)`).
+		WithArgs("001_init", 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO xdb_migrations \(name,batch\) VALUES \(\$1,\$2\)`).
+		WithArgs("002_seed", 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	m := xdb.Migrator{
+		DB: d,
+		Migrations: []xdb.Migration{
+			{Name: "002_seed", Run: func(ctx context.Context, db *xdb.DB) error { return nil }},
+			{Name: "001_init", Run: func(ctx context.Context, db *xdb.DB) error {
+				_, err := db.RawExec(ctx, "CREATE TABLE items (id TEXT)")
+				return err
+			}},
+		},
+	}
+	n, err := m.Migrate(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Migrator_Rollback(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS xdb_migrations \(name TEXT PRIMARY KEY, batch INTEGER NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT COALESCE\(MAX\(batch\), 0\) FROM xdb_migrations LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(1))
+	mock.ExpectQuery(`SELECT name FROM xdb_migrations WHERE batch = \$1 ORDER BY name DESC`).
+		WithArgs(1).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("002_seed").AddRow("001_init"))
+	mock.ExpectExec(`DELETE FROM items`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM xdb_migrations WHERE name = \$1`).WithArgs("002_seed").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`DROP TABLE items`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM xdb_migrations WHERE name = \$1`).WithArgs("001_init").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	m := xdb.Migrator{
+		DB: d,
+		Migrations: []xdb.Migration{
+			{Name: "001_init", Down: func(ctx context.Context, db *xdb.DB) error {
+				_, err := db.RawExec(ctx, "DROP TABLE items")
+				return err
+			}},
+			{Name: "002_seed", Down: func(ctx context.Context, db *xdb.DB) error {
+				_, err := db.RawExec(ctx, "DELETE FROM items")
+				return err
+			}},
+		},
+	}
+	n, err := m.Rollback(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Migrator_Applied(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS xdb_migrations .*`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT name FROM xdb_migrations ORDER BY name ASC`).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("001_init").AddRow("002_seed"))
+
+	names, err := xdb.Migrator{DB: d}.Applied(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"001_init", "002_seed"}, names)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Migrator_NilRun(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS xdb_migrations .*`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT name FROM xdb_migrations ORDER BY name ASC`).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}))
+	mock.ExpectQuery(`SELECT COALESCE\(MAX\(batch\), 0\) FROM xdb_migrations LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(0))
+
+	n, err := xdb.Migrator{DB: d, Migrations: []xdb.Migration{{Name: "001_no_run"}}}.Migrate(ctx)
+	assert.Equal(t, 0, n)
+	assert.ErrorContains(t, err, "nil Run")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Migrator_RunError(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS xdb_migrations .*`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT name FROM xdb_migrations ORDER BY name ASC`).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}))
+	mock.ExpectQuery(`SELECT COALESCE\(MAX\(batch\), 0\) FROM xdb_migrations LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(0))
+
+	n, err := xdb.Migrator{DB: d, Migrations: []xdb.Migration{{
+		Name: "001_fail",
+		Run:  func(ctx context.Context, db *xdb.DB) error { return errors.New("boom") },
+	}}}.Migrate(ctx)
+	assert.Equal(t, 0, n)
+	assert.ErrorContains(t, err, "boom")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Migrator_RollbackNilDown(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS xdb_migrations .*`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT COALESCE\(MAX\(batch\), 0\) FROM xdb_migrations LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(1))
+	mock.ExpectQuery(`SELECT name FROM xdb_migrations WHERE batch = \$1 ORDER BY name DESC`).
+		WithArgs(1).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("001_noop"))
+	mock.ExpectExec(`DELETE FROM xdb_migrations WHERE name = \$1`).WithArgs("001_noop").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	n, err := xdb.Migrator{DB: d, Migrations: []xdb.Migration{{Name: "001_noop"}}}.Rollback(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Migrator_RollbackMissingMigration(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectExec(`CREATE TABLE IF NOT EXISTS xdb_migrations .*`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT COALESCE\(MAX\(batch\), 0\) FROM xdb_migrations LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(1))
+	mock.ExpectQuery(`SELECT name FROM xdb_migrations WHERE batch = \$1 ORDER BY name DESC`).
+		WithArgs(1).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("999_removed"))
+
+	n, err := xdb.Migrator{DB: d}.Rollback(ctx)
+	assert.Equal(t, 0, n)
+	assert.ErrorContains(t, err, "not defined")
+	require.NoError(t, mock.ExpectationsWereMet())
+}

@@ -47,21 +47,26 @@ xdb is a fluent, immutable SQL query builder for Go. It wraps `sqlx` for executi
 
 ## Layers
 
-### 1. Public API (`db.go`, `select.go`, `mutate.go`, `read.go`, `tx.go`, `lock.go`, `cte.go`, `page.go`, `migrate.go`, `struct.go`)
+### 1. Public API (`db.go`, `select.go`, `mutate.go`, `read.go`, `tx.go`, `lock.go`, `cte.go`, `page.go`, `migrate.go`, `gomigrate.go`, `struct.go`)
 
 Entry points for users. Each builder type uses value receivers for **immutability** — every method returns a new copy, enabling safe fork-and-extend patterns.
 
 | Type | File | Purpose |
 |---|---|---|---|
-| `DB` | `db.go` | Connection pool, builder constructors, Tx, raw SQL |
-| `TxDB` | `tx.go` | Transaction handle; returns same builder types as `DB` |
-| `SelectBuilder` | `select.go` | SELECT query builder |
-| `InsertBuilder` | `mutate.go` | INSERT query builder |
-| `UpdateBuilder` | `mutate.go` | UPDATE query builder |
-| `DeleteBuilder` | `mutate.go` | DELETE query builder |
-| `CTEBuilder` | `cte.go` | Common Table Expression builder |
+| `DB` | `db.go` | Connection pool, builder constructors, `Tx`, `TxRetry`, `UpdateOrInsert`, `WithSnakeCase`, raw SQL |
+| `TxDB` | `tx.go` | Transaction handle; same builders as `DB`, plus nested `Tx` savepoints and `UpdateOrInsert` |
+| `SelectBuilder` | `select.go` | SELECT query builder: typed joins, subquery joins, `OrderByRaw`, `Distinct`, `Columns`/`Reselect`, `Count`/`CountDistinct`, `Exists` |
+| `InsertBuilder` | `mutate.go` | INSERT query builder: `BatchSize`, `Returning`, `OnConflict`, `OnConflictDoNothing`, `OnConflictDoUpdate`, `InsertGetID` |
+| `UpdateBuilder` | `mutate.go` | UPDATE query builder: `Set`, `SetExpr`, `Increment`, `Decrement`, `From`, `OrderBy`/`OrderByRaw`, `Limit` |
+| `DeleteBuilder` | `mutate.go` | DELETE query builder: `OrderBy`/`OrderByRaw`, `Limit`, `Returning` |
+| `CTEBuilder` | `cte.go` | Common Table Expression builder; `compileSubSelect` shared by join and predicate subqueries |
 | `LockBuilder` | `lock.go` | FOR UPDATE / FOR SHARE builder |
-| `Page` / `PageResult` | `page.go` | Pagination types + generic helper |
+| `Page` / `PageResult` | `page.go` | Pagination types + generic helper (`Paginate`, `PaginateWithCount`) |
+| `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go` | Generic read helpers, single-row helpers, and offset/keyset iterators |
+| `Field`, `Fields`, `FieldsSnake`, `ColumnName` | `struct.go` | Exported struct column metadata and snake_case helpers |
+| `Migration`, `Migrator` | `gomigrate.go` | Go-defined migrations with `Migrate`, `Rollback`, and `Applied`; independent of golang-migrate SQL files |
+
+`DBConfig.SnakeCaseColumns` (or `DB.WithSnakeCase(true)`) opts into snake_case fallback for untagged struct fields in `Struct`/`StructSlice`/auto-column `SELECT`/`ChunkByID`, and swaps in a snake_case `sqlx` mapper so scanning matches. `OrderByRaw(expr, args...)` is supported on SELECT, UPDATE, and DELETE; its arguments are rendered through the dialect placeholder formatter.
 
 ### 2. Internal SQL builder (`sqlbuilder.go`)
 
@@ -127,6 +132,10 @@ Each dialect implements `Placeholder()` (dollar vs question), `ILike` (native vs
 ### 8. Dialect-aware render step (`db.go`)
 
 Builder `ToSQL()` calls produce canonical `?`-placeholder SQL. The `execContext.render` step then applies dialect-specific rewrites before placeholder substitution: MySQL rewrites `X ILIKE ?` to `LOWER(X) LIKE LOWER(?)` (pattern lowercased), SQLite rewrites it to a plain `LIKE` (case-insensitive for ASCII), and PostgreSQL is untouched (native `ILIKE`). This is what makes `Cond.ILike` / `Cond.Search` portable across dialects.
+
+### 9. Go-defined migrations (`gomigrate.go`)
+
+`Migration{Name, Run, Down}` entries are sorted by name and recorded in a bookkeeping table (`xdb_migrations` by default, configurable via `Migrator.Table`). `Migrator.Migrate` runs pending entries in ascending name order and assigns one batch number; `Rollback` runs `Down` for the latest batch in descending order; `Applied` lists recorded names. Each `Run`/`Down` receives the `*DB` directly; wrap inside `db.Tx` for transactional behavior.
 
 ## Immutability
 

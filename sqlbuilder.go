@@ -18,6 +18,11 @@ type joinClause struct {
 	args     []any
 }
 
+type orderClause struct {
+	sql  string
+	args []any
+}
+
 // ─────────────────────────────────────────────────────────────
 // selectData
 // ─────────────────────────────────────────────────────────────
@@ -44,7 +49,7 @@ type selectData struct {
 	wherePreds   []Predicate
 	groupBy      []string
 	having       Predicate
-	orderBy      []string
+	orderBy      []orderClause
 	limit        *uint64
 	offset       *uint64
 	suffixes     []suffixClause
@@ -163,7 +168,12 @@ func (d selectData) Having(pred Predicate) selectData {
 }
 
 func (d selectData) OrderBy(col string) selectData {
-	d.orderBy = append(d.orderBy, col)
+	d.orderBy = append(d.orderBy, orderClause{sql: col})
+	return d
+}
+
+func (d selectData) OrderByRaw(sql string, args ...any) selectData {
+	d.orderBy = append(d.orderBy, orderClause{sql: sql, args: args})
 	return d
 }
 
@@ -255,11 +265,17 @@ func (d selectData) toSQLUnion(pf placeholderFormat) (string, []any, error) {
 	return sql, append(mainArgs, args...), nil
 }
 
-func writeOrderLimitOffsetSuffix(buf *strings.Builder, args *[]any, orderBy []string, limit *uint64, offset *uint64, suffixes []suffixClause, sep string) {
+func writeOrderLimitOffsetSuffix(buf *strings.Builder, args *[]any, orderBy []orderClause, limit *uint64, offset *uint64, suffixes []suffixClause, sep string) {
 	if len(orderBy) > 0 {
 		buf.WriteString(sep)
 		buf.WriteString("ORDER BY ")
-		buf.WriteString(strings.Join(orderBy, ", "))
+		for i, o := range orderBy {
+			if i > 0 {
+				buf.WriteString(", ")
+			}
+			buf.WriteString(o.sql)
+			*args = append(*args, o.args...)
+		}
 	}
 	if limit != nil {
 		buf.WriteString(sep)
@@ -484,7 +500,7 @@ type updateData struct {
 	fromTables []string
 	sets       []setItem
 	wherePreds []Predicate
-	orderBy    []string
+	orderBy    []orderClause
 	limit      *uint64
 	suffixes   []suffixClause
 }
@@ -522,7 +538,12 @@ func (d updateData) Where(pred Predicate) updateData {
 }
 
 func (d updateData) OrderBy(col string) updateData {
-	d.orderBy = append(d.orderBy, col)
+	d.orderBy = append(d.orderBy, orderClause{sql: col})
+	return d
+}
+
+func (d updateData) OrderByRaw(sql string, args ...any) updateData {
+	d.orderBy = append(d.orderBy, orderClause{sql: sql, args: args})
 	return d
 }
 
@@ -702,7 +723,7 @@ func (w WindowBuilder) String() string {
 type deleteData struct {
 	table      string
 	wherePreds []Predicate
-	orderBy    []string
+	orderBy    []orderClause
 	limit      *uint64
 	suffixes   []suffixClause
 }
@@ -713,7 +734,12 @@ func (d deleteData) Where(pred Predicate) deleteData {
 }
 
 func (d deleteData) OrderBy(col string) deleteData {
-	d.orderBy = append(d.orderBy, col)
+	d.orderBy = append(d.orderBy, orderClause{sql: col})
+	return d
+}
+
+func (d deleteData) OrderByRaw(sql string, args ...any) deleteData {
+	d.orderBy = append(d.orderBy, orderClause{sql: sql, args: args})
 	return d
 }
 

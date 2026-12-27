@@ -141,7 +141,7 @@ func ChunkByID[T any](ctx context.Context, b SelectBuilder, size int, idColumn s
 			lookupColumn = lookupColumn[i+1:]
 		}
 		d := b.data
-		d.orderBy = []string{idColumn + " ASC"}
+		d.orderBy = []orderClause{{sql: idColumn + " ASC"}}
 		var lastID any
 		hasLast := false
 		for {
@@ -163,7 +163,7 @@ func ChunkByID[T any](ctx context.Context, b SelectBuilder, size int, idColumn s
 			if len(rows) == 0 {
 				return
 			}
-			id, ok := columnValueByTag(rows[len(rows)-1], lookupColumn)
+			id, ok := columnValueByTagMode(rows[len(rows)-1], lookupColumn, b.ec.snakeCase)
 			if !ok {
 				yield(nil, fmt.Errorf("chunk by ID: row has no column %q", lookupColumn))
 				return

@@ -18,16 +18,18 @@
 ## Struct reflection
 
 - **Reflection overhead** — `InsertBuilder.Struct`, `UpdateBuilder.Struct`, and auto-columns in `Select` use `reflect` at call time. For record counts above 10k per request, prefer the explicit `.Columns("...")` / `.Set()` chain for zero overhead.
-- **No field-name fallback** — unlike GORM, xdb never falls back to the Go field name. Every exported column field must have an explicit `db:"col"` tag to be included.
+- **No field-name fallback by default** — unlike GORM, xdb skips untagged exported fields unless `DBConfig.SnakeCaseColumns` (or `DB.WithSnakeCase(true)`) is enabled, which uses `ColumnName` for generated columns and a snake_case sqlx mapper for scanning. `Fields`/`FieldsSnake` expose the mapping explicitly; `sqlx` scanning of an externally supplied transaction (`WithTx`) uses the transaction's mapper unless created through `DB.Tx`.
 
 ## SQL coverage
 
 - **No full-text search** — no `tsvector`/`tsquery` helpers; use `Cond.Raw`.
+- **`OrderByRaw` trusts expressions** — `OrderByRaw(expr, args...)` inlines `expr` verbatim and binds `args` through the dialect placeholder formatter. Never pass untrusted input as `expr`; whitelist or use `OrderBy`/`AllowSort`.
 - **No RETURNING on DELETE/UPDATE for MySQL** — the `SupportsReturning` flag is `false` for MySQL; `One()` returns an error.
 - **Subquery helper scope** — `Cond.Exists` / `InSubquery` and `JoinSub` compile the inner builder (including its CTEs) with canonical `?` placeholders and flatten arguments into the outer query. They do not validate that the subquery returns exactly one column for `IN`, or that column counts align in joins.
 
 ## Migrations
 
+- **Go-defined migrations (`Migrator`)** — `Migrator.Migrate` runs each `Run` directly without an outer transaction (wrap in `db.Tx` inside `Run` if needed), does not take a database advisory lock (concurrent deployments can race), orders entries lexically by `Name`, and `Rollback` only rolls back the latest batch. It is independent of the `golang-migrate` SQL-file helpers and uses its own `xdb_migrations` table by default.
 - **DSN required** — `MigrateUp`/`MigrateDown` etc. fail if the DB was created via `Wrap()` (no stored DSN).
 - **Separate connection** — golang-migrate opens its own database connection; for SQLite `:memory:` this creates an isolated database invisible to xdb.
 - **Blank import required** — the caller must import the golang-migrate database driver (`_ "github.com/golang-migrate/migrate/v4/database/postgres"` etc.).

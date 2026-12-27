@@ -268,6 +268,12 @@ func (b UpdateBuilder) OrderBy(col string, dir SortDir) UpdateBuilder {
 	return b
 }
 
+// OrderByRaw appends a raw ORDER BY expression with bound arguments.
+func (b UpdateBuilder) OrderByRaw(sql string, args ...any) UpdateBuilder {
+	b.data = b.data.OrderByRaw(sql, args...)
+	return b
+}
+
 func (b UpdateBuilder) Limit(n uint64) UpdateBuilder {
 	b.data = b.data.Limit(n)
 	return b
@@ -353,6 +359,12 @@ func (b DeleteBuilder) Where(pred Predicate) DeleteBuilder {
 
 func (b DeleteBuilder) OrderBy(col string, dir SortDir) DeleteBuilder {
 	b.data = b.data.OrderBy(col + " " + string(dir))
+	return b
+}
+
+// OrderByRaw appends a raw ORDER BY expression with bound arguments.
+func (b DeleteBuilder) OrderByRaw(sql string, args ...any) DeleteBuilder {
+	b.data = b.data.OrderByRaw(sql, args...)
 	return b
 }
 

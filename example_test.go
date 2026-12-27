@@ -2,6 +2,7 @@ package xdb_test
 
 import (
 	"fmt"
+	"reflect"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/mobentum/xdb"
@@ -1501,4 +1502,92 @@ func Example_tx_retry() {
 	//         Where(xdb.Cond.Eq("id", "from")).Exec(ctx)
 	//     return err
 	// })
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 25: Raw ordering, struct metadata, snake_case, Go migrations
+// ─────────────────────────────────────────────────────────────
+
+// Example_order_by_raw shows ORDER BY expressions that need expressions or
+// bound arguments, on SELECT, UPDATE, and DELETE builders.
+func Example_order_by_raw() {
+	db := exampleDB()
+	sql, args, _ := db.Select("id", "name").
+		From("users").
+		Where(xdb.Cond.Eq("active", true)).
+		OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", "u2").
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT id, name FROM users WHERE active = $1 ORDER BY CASE WHEN id = $2 THEN 0 ELSE 1 END, id ASC
+	// [true u2]
+}
+
+// Example_fields_metadata shows the exported struct metadata helpers.
+// Fields returns explicit db-tagged mappings; FieldsSnake adds snake_case
+// fallbacks; ColumnName converts a Go field name to its snake_case column.
+func Example_fields_metadata() {
+	type User struct {
+		ID       string `db:"id"`
+		UserName string `db:"username"`
+		Email    string
+	}
+	for _, f := range xdb.Fields(reflect.TypeOf(User{})) {
+		fmt.Println(f.Column, f.Index)
+	}
+	for _, f := range xdb.FieldsSnake(reflect.TypeOf(User{})) {
+		fmt.Println("snake:", f.Column, f.Index)
+	}
+	fmt.Println(xdb.ColumnName("UserID"))
+	// Output:
+	// id [0]
+	// username [1]
+	// snake: id [0]
+	// snake: username [1]
+	// snake: email [2]
+	// user_id
+}
+
+// Example_snake_case_columns shows opt-in snake_case fallback for structs
+// without db tags. Enable it with DBConfig.SnakeCaseColumns or WithSnakeCase.
+func Example_snake_case_columns() {
+	db := exampleDB().WithSnakeCase(true)
+	type User struct {
+		ID       string
+		UserName string
+	}
+	sql, args, _ := db.Insert("users").Struct(User{ID: "u1", UserName: "alice"}).ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// INSERT INTO users (id,user_name) VALUES ($1,$2)
+	// [u1 alice]
+}
+
+// Example_go_migrations shows Go-defined migrations with Migrator.
+// Migrations run in ascending Name order in one batch; Rollback runs the
+// latest batch's Down callbacks in descending order.
+func Example_go_migrations() {
+	fmt.Println(`m := xdb.Migrator{
+    DB: db,
+    Migrations: []xdb.Migration{
+        {Name: "001_create_users", Run: createUsers, Down: dropUsers},
+        {Name: "002_seed_users", Run: seedUsers, Down: unseedUsers},
+    },
+}
+applied, err := m.Migrate(ctx)
+rolledBack, err := m.Rollback(ctx)
+names, err := m.Applied(ctx)`)
+	// Output:
+	// m := xdb.Migrator{
+	//     DB: db,
+	//     Migrations: []xdb.Migration{
+	//         {Name: "001_create_users", Run: createUsers, Down: dropUsers},
+	//         {Name: "002_seed_users", Run: seedUsers, Down: unseedUsers},
+	//     },
+	// }
+	// applied, err := m.Migrate(ctx)
+	// rolledBack, err := m.Rollback(ctx)
+	// names, err := m.Applied(ctx)
 }

@@ -6,42 +6,72 @@ import (
 	"strings"
 )
 
-// columnTags returns the db:-tagged column names for the struct type of v.
-func columnTags(v any) []string {
-	if v == nil {
-		return nil
-	}
-	t := reflect.TypeOf(v)
-	for t.Kind() == reflect.Ptr {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct {
-		return nil
-	}
-	return appendTags(nil, t)
+// Field maps an exported struct field to its database column and reflection index path.
+type Field struct {
+	Column string
+	Index  []int
 }
 
-// columnTagsType is like columnTags but accepts a reflect.Type directly.
-func columnTagsType(t reflect.Type) []string {
-	for t.Kind() == reflect.Ptr {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct {
+// Fields returns the explicit db-tagged column mappings for struct type t.
+// Fields without a db tag, tagged db:"-", or unexported are skipped. Embedded
+// structs are traversed recursively. It returns nil for non-struct types.
+func Fields(t reflect.Type) []Field {
+	t = derefType(t)
+	if t == nil || t.Kind() != reflect.Struct {
 		return nil
 	}
-	return appendTags(nil, t)
+	return collectFields(t, false, nil)
 }
 
-func appendTags(out []string, t reflect.Type) []string {
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
+// FieldsSnake is like Fields but falls back to ColumnName(field.Name) for
+// exported fields without a db tag.
+func FieldsSnake(t reflect.Type) []Field {
+	t = derefType(t)
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil
+	}
+	return collectFields(t, true, nil)
+}
 
-		// Anonymous embedded structs: recurse regardless of export status.
-		if f.Anonymous && f.Type.Kind() == reflect.Struct && !isScanner(f.Type) {
-			out = appendTags(out, f.Type)
+// ColumnName converts a Go field name to snake_case, such as UserID to user_id.
+func ColumnName(name string) string {
+	var b strings.Builder
+	runes := []rune(name)
+	for i, r := range runes {
+		if r >= 'A' && r <= 'Z' {
+			if i > 0 {
+				prev := runes[i-1]
+				if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') {
+					b.WriteByte('_')
+				} else if prev >= 'A' && prev <= 'Z' && i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z' {
+					b.WriteByte('_')
+				}
+			}
+			b.WriteRune(r - 'A' + 'a')
 			continue
 		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
+func derefType(t reflect.Type) reflect.Type {
+	for t != nil && t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	return t
+}
+
+func collectFields(t reflect.Type, snake bool, prefix []int) []Field {
+	var out []Field
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		index := append(append([]int(nil), prefix...), i)
+
+		if f.Anonymous && f.Type.Kind() == reflect.Struct && !isScanner(f.Type) {
+			out = append(out, collectFields(f.Type, snake, index)...)
+			continue
+		}
 		if !f.IsExported() {
 			continue
 		}
@@ -49,22 +79,73 @@ func appendTags(out []string, t reflect.Type) []string {
 		if tag == "-" {
 			continue
 		}
-		if tag == "" {
-			continue
-		}
 		if comma := strings.IndexByte(tag, ','); comma >= 0 {
 			tag = tag[:comma]
 		}
-		if tag != "" {
-			out = append(out, tag)
+		if tag == "" {
+			if !snake {
+				continue
+			}
+			tag = ColumnName(f.Name)
 		}
+		out = append(out, Field{Column: tag, Index: index})
 	}
 	return out
 }
 
-// columnValues returns column names and corresponding values from the struct v.
-// Returns nil, nil when v is not a struct or is nil.
+func columnTags(v any) []string {
+	return columnTagsMode(v, false)
+}
+
+func columnTagsMode(v any, snake bool) []string {
+	if v == nil {
+		return nil
+	}
+	t := reflect.TypeOf(v)
+	fields := Fields(t)
+	if snake {
+		fields = FieldsSnake(t)
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	cols := make([]string, len(fields))
+	for i, f := range fields {
+		cols[i] = f.Column
+	}
+	return cols
+}
+
+func columnTagsType(t reflect.Type) []string {
+	return columnTagsTypeMode(t, false)
+}
+
+func columnTagsTypeMode(t reflect.Type, snake bool) []string {
+	t = derefType(t)
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil
+	}
+	var fields []Field
+	if snake {
+		fields = FieldsSnake(t)
+	} else {
+		fields = Fields(t)
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	cols := make([]string, len(fields))
+	for i, f := range fields {
+		cols[i] = f.Column
+	}
+	return cols
+}
+
 func columnValues(v any) ([]string, []any) {
+	return columnValuesMode(v, false)
+}
+
+func columnValuesMode(v any, snake bool) ([]string, []any) {
 	if v == nil {
 		return nil, nil
 	}
@@ -78,42 +159,29 @@ func columnValues(v any) ([]string, []any) {
 	if rv.Kind() != reflect.Struct {
 		return nil, nil
 	}
-	return appendValues(nil, nil, rv.Type(), rv)
-}
-
-func appendValues(cols []string, vals []any, t reflect.Type, v reflect.Value) ([]string, []any) {
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-
-		// Anonymous embedded structs: recurse regardless of export status.
-		if f.Anonymous && f.Type.Kind() == reflect.Struct && !isScanner(f.Type) {
-			cols, vals = appendValues(cols, vals, f.Type, v.Field(i))
-			continue
-		}
-
-		if !f.IsExported() {
-			continue
-		}
-		tag := f.Tag.Get("db")
-		if tag == "-" {
-			continue
-		}
-		if tag == "" {
-			continue
-		}
-		if comma := strings.IndexByte(tag, ','); comma >= 0 {
-			tag = tag[:comma]
-		}
-		if tag == "" {
-			continue
-		}
-		cols = append(cols, tag)
-		vals = append(vals, v.Field(i).Interface())
+	var fields []Field
+	if snake {
+		fields = FieldsSnake(rv.Type())
+	} else {
+		fields = Fields(rv.Type())
+	}
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	cols := make([]string, len(fields))
+	vals := make([]any, len(fields))
+	for i, f := range fields {
+		cols[i] = f.Column
+		vals[i] = rv.FieldByIndex(f.Index).Interface()
 	}
 	return cols, vals
 }
 
 func columnValueByTag(v any, column string) (any, bool) {
+	return columnValueByTagMode(v, column, false)
+}
+
+func columnValueByTagMode(v any, column string, snake bool) (any, bool) {
 	if v == nil {
 		return nil, false
 	}
@@ -127,30 +195,15 @@ func columnValueByTag(v any, column string) (any, bool) {
 	if rv.Kind() != reflect.Struct {
 		return rv.Interface(), true
 	}
-	return findFieldByTag(rv, rv.Type(), column)
-}
-
-func findFieldByTag(rv reflect.Value, t reflect.Type, column string) (any, bool) {
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if f.Anonymous && f.Type.Kind() == reflect.Struct && !isScanner(f.Type) {
-			if v, ok := findFieldByTag(rv.Field(i), f.Type, column); ok {
-				return v, true
-			}
-			continue
-		}
-		if !f.IsExported() {
-			continue
-		}
-		tag := f.Tag.Get("db")
-		if tag == "-" {
-			continue
-		}
-		if comma := strings.IndexByte(tag, ','); comma >= 0 {
-			tag = tag[:comma]
-		}
-		if tag == column {
-			return rv.Field(i).Interface(), true
+	var fields []Field
+	if snake {
+		fields = FieldsSnake(rv.Type())
+	} else {
+		fields = Fields(rv.Type())
+	}
+	for _, f := range fields {
+		if f.Column == column {
+			return rv.FieldByIndex(f.Index).Interface(), true
 		}
 	}
 	return nil, false
@@ -160,7 +213,6 @@ func isScanner(t reflect.Type) bool {
 	return t.Implements(reflect.TypeOf((*sql.Scanner)(nil)).Elem())
 }
 
-// isZero returns true when v is the zero value for its type.
 func isZero(v any) bool {
 	if v == nil {
 		return true
@@ -187,10 +239,11 @@ func isZero(v any) bool {
 // ── InsertBuilder ────────────────────────────────────────
 
 // Struct maps exported struct fields (tagged db:) to an INSERT row.
-// Fields without a db: tag, with db:"-", or unexported are skipped.
-// Returns the builder unchanged when v is not a struct or is nil.
+// Fields without a db: tag, with db:"-", or unexported are skipped unless the
+// connection enables snake_case fallback. Returns the builder unchanged when v
+// is not a struct or is nil.
 func (b InsertBuilder) Struct(v any) InsertBuilder {
-	cols, vals := columnValues(v)
+	cols, vals := columnValuesMode(v, b.ec.snakeCase)
 	if cols == nil {
 		return b
 	}
@@ -210,13 +263,13 @@ func (b InsertBuilder) StructSlice(slice any) InsertBuilder {
 		return b
 	}
 	first := rv.Index(0).Interface()
-	cols, _ := columnValues(first)
+	cols, _ := columnValuesMode(first, b.ec.snakeCase)
 	if cols == nil {
 		return b
 	}
 	vals := make([][]any, rv.Len())
 	for i := 0; i < rv.Len(); i++ {
-		_, row := columnValues(rv.Index(i).Interface())
+		_, row := columnValuesMode(rv.Index(i).Interface(), b.ec.snakeCase)
 		vals[i] = row
 	}
 	b.data.columns = cols
@@ -231,7 +284,7 @@ func (b InsertBuilder) StructSlice(slice any) InsertBuilder {
 // Zero-value fields are excluded for partial updates.
 // Returns the builder unchanged when v is not a struct or is nil.
 func (b UpdateBuilder) Struct(v any) UpdateBuilder {
-	cols, vals := columnValues(v)
+	cols, vals := columnValuesMode(v, b.ec.snakeCase)
 	if cols == nil {
 		return b
 	}

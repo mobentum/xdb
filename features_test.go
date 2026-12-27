@@ -1,6 +1,8 @@
 package xdb
 
 import (
+	"context"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -411,4 +413,140 @@ func TestColumnValueByTag(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = columnValueByTag(nil, "id")
 	assert.False(t, ok)
+}
+
+func TestColumnName(t *testing.T) {
+	tests := map[string]string{
+		"ID":            "id",
+		"UserID":        "user_id",
+		"HTTPServer":    "http_server",
+		"PublishedAt":   "published_at",
+		"AddressLine1":  "address_line1",
+		"Already_snake": "already_snake",
+		"Name":          "name",
+		"JSONDataValue": "json_data_value",
+	}
+	for in, want := range tests {
+		assert.Equal(t, want, ColumnName(in), in)
+	}
+}
+
+func TestFieldsAndFieldsSnake(t *testing.T) {
+	type Base struct {
+		ID string `db:"id"`
+	}
+	type User struct {
+		Base
+		UserName string `db:"username"`
+		Email    string
+		Skip     string `db:"-"`
+		hidden   string
+	}
+	fields := Fields(reflect.TypeOf(User{}))
+	require.Len(t, fields, 2)
+	assert.Equal(t, "id", fields[0].Column)
+	assert.Equal(t, []int{0, 0}, fields[0].Index)
+	assert.Equal(t, "username", fields[1].Column)
+	assert.Equal(t, []int{1}, fields[1].Index)
+
+	snake := FieldsSnake(reflect.TypeOf(User{}))
+	require.Len(t, snake, 3)
+	assert.Equal(t, "id", snake[0].Column)
+	assert.Equal(t, "username", snake[1].Column)
+	assert.Equal(t, "email", snake[2].Column)
+
+	assert.Nil(t, Fields(reflect.TypeOf("string")))
+	assert.Nil(t, Fields(nil))
+}
+
+func TestSnakeCaseStructBuilders(t *testing.T) {
+	type User struct {
+		ID       string
+		UserName string `db:"username"`
+		Email    string
+		Skip     string `db:"-"`
+	}
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder, snakeCase: true}
+	cols, vals := columnValuesMode(User{ID: "u1", UserName: "alice", Email: "a@x.com", Skip: "x"}, true)
+	assert.Equal(t, []string{"id", "username", "email"}, cols)
+	assert.Equal(t, []any{"u1", "alice", "a@x.com"}, vals)
+
+	ib := InsertBuilder{ec: ec, data: insertData{table: "users"}}.Struct(User{ID: "u1", UserName: "alice", Email: "a@x.com"})
+	sql, args, err := ib.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "INSERT INTO users (id,username,email) VALUES ($1,$2,$3)", sql)
+	assert.Equal(t, []any{"u1", "alice", "a@x.com"}, args)
+
+	ub := UpdateBuilder{ec: ec, data: updateData{table: "users"}}.
+		Struct(User{ID: "u1", UserName: "alice"}).
+		Where(Cond.Eq("id", "u1"))
+	sql, args, err = ub.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "UPDATE users SET id = $1, username = $2 WHERE id = $3", sql)
+	assert.Equal(t, []any{"u1", "alice", "u1"}, args)
+
+	assert.Equal(t, []string{"id", "username", "email"}, columnTagsMode(User{}, true))
+	assert.Equal(t, []string{"username"}, columnTags(User{}))
+
+	v, ok := columnValueByTagMode(User{ID: "u1", UserName: "alice"}, "username", true)
+	require.True(t, ok)
+	assert.Equal(t, "alice", v)
+	type Plain struct {
+		ID       string
+		UserName string
+	}
+	v, ok = columnValueByTagMode(Plain{ID: "u1", UserName: "alice"}, "user_name", true)
+	require.True(t, ok)
+	assert.Equal(t, "alice", v)
+	_, ok = columnValueByTagMode(Plain{ID: "u1", UserName: "alice"}, "user_name", false)
+	assert.False(t, ok)
+}
+
+func TestOrderByRaw(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder}
+	sb := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "users"}}.
+		Where(Cond.Eq("active", true)).
+		OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", "u2").
+		Limit(10)
+	sql, args, err := sb.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM users WHERE active = $1 ORDER BY CASE WHEN id = $2 THEN 0 ELSE 1 END, id ASC LIMIT 10", sql)
+	assert.Equal(t, []any{true, "u2"}, args)
+
+	ub := UpdateBuilder{ec: ec, data: updateData{table: "users"}}.
+		Set("name", "x").
+		Where(Cond.Eq("id", "u1")).
+		OrderByRaw("id + ? DESC", 1)
+	sql, args, err = ub.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "UPDATE users SET name = $1 WHERE id = $2 ORDER BY id + $3 DESC", sql)
+	assert.Equal(t, []any{"x", "u1", 1}, args)
+
+	db := DeleteBuilder{ec: ec, data: deleteData{table: "users"}}.
+		Where(Cond.Eq("id", "u1")).
+		OrderByRaw("id + ? DESC", 1)
+	sql, args, err = db.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "DELETE FROM users WHERE id = $1 ORDER BY id + $2 DESC", sql)
+	assert.Equal(t, []any{"u1", 1}, args)
+}
+
+func TestMigratorValidation(t *testing.T) {
+	_, err := Migrator{}.Migrate(context.Background())
+	assert.ErrorContains(t, err, "DB is required")
+
+	_, err = Migrator{DB: &DB{}, Table: "bad-name"}.Migrate(context.Background())
+	assert.ErrorContains(t, err, "invalid table name")
+
+	_, err = Migrator{DB: &DB{}, Migrations: []Migration{{Name: "a"}, {Name: "a"}}}.Migrate(context.Background())
+	assert.ErrorContains(t, err, "duplicate migration")
+
+	_, err = Migrator{DB: &DB{}, Migrations: []Migration{{}}}.Migrate(context.Background())
+	assert.ErrorContains(t, err, "name is required")
+
+	_, err = Migrator{}.Rollback(context.Background())
+	assert.ErrorContains(t, err, "DB is required")
+
+	_, err = Migrator{}.Applied(context.Background())
+	assert.ErrorContains(t, err, "DB is required")
 }

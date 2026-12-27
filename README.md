@@ -43,7 +43,9 @@ go test -run=Example -v
 - **Subquery predicates** — `Cond.Exists`, `Cond.NotExists`, `Cond.InSubquery`, `Cond.NotInSubquery`
 - **More predicates** — `Cond.NotIn`, `Cond.NotLike`, `Cond.NotBetween`, validated `Cond.Column`
 - **Select-list control** — `Distinct`, `Columns`, `Reselect`
-- **Migrations** — `MigrateUp`, `MigrateDown`, `MigrateTo`, `MigrateStep` via `golang-migrate`
+- **Migrations** — `MigrateUp`, `MigrateDown`, `MigrateTo`, `MigrateStep` via `golang-migrate`, plus Go-defined `Migration` entries and `Migrator` (`Migrate`, `Rollback`, `Applied`)
+- **Struct metadata & snake_case** — exported `Fields`, `FieldsSnake`, `ColumnName`; opt-in `DBConfig.SnakeCaseColumns` / `DB.WithSnakeCase(true)` enables snake_case column fallback and sqlx scanning for untagged fields
+- **Raw ordering** — `OrderByRaw(sql, args...)` on SELECT, UPDATE, and DELETE builders
 - **Conditional Where** — `WhereIf(cond, pred)` for dynamic filters
 - **Sort whitelist** — `AllowSort(cols...)` prevents ORDER BY injection
 - **Streaming** — `Each()` avoids loading entire result sets
@@ -56,7 +58,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 85 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 89 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -121,6 +123,18 @@ db.Select().From("users").Where(Cond.Eq("id", "u1")).One(ctx, &u)
 // → SELECT id, name, email FROM users WHERE id = $1
 ```
 
+### Struct metadata and snake_case
+
+`Fields`, `FieldsSnake`, and `ColumnName` expose struct-to-column metadata:
+
+```go
+xdb.Fields(reflect.TypeOf(User{}))       // explicit db tags only
+xdb.FieldsSnake(reflect.TypeOf(User{}))  // also untagged fields via xdb.ColumnName
+xdb.ColumnName("UserID")                 // "user_id"
+```
+
+Set `DBConfig.SnakeCaseColumns: true` (or call `db.WithSnakeCase(true)`) to fall back to snake_case for exported fields without a `db:` tag in `Struct`, `StructSlice`, auto-column `SELECT`, `ChunkByID` lookup, and `sqlx` scanning.
+
 ### Tag rules
 
 Consistent with `sqlx`/`gorm` conventions.
@@ -129,7 +143,7 @@ Consistent with `sqlx`/`gorm` conventions.
 |---|---|
 | `db:"col"` | Column included |
 | `db:"-"` | Column skipped |
-| No `db:` tag | Column skipped |
+| No `db:` tag | Column skipped by default; `ColumnName(field)` when `SnakeCaseColumns` is enabled |
 | Unexported field | Column skipped |
 | Embedded struct | Recurse (multi-level support) |
 | `sql.Scanner` types | Treated as leaf (not recursed) |
@@ -224,6 +238,12 @@ db.Select("name", RowNumber().Over().PartitionBy("dept").OrderBy("salary", DESC)
 
 // Migrations
 db.MigrateUp(embedFS, "migrations")
+applied, err := xdb.Migrator{DB: db, Migrations: []xdb.Migration{
+    {Name: "001_create_users", Run: createUsers, Down: dropUsers},
+}}.Migrate(ctx)
+
+// Raw ordering
+db.Select("id").From("users").OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", id).All(ctx, &users)
 
 // Conditions
 Cond.Eq, Cond.NotEq, Cond.Gt, Cond.Lt, Cond.GtOrEq, Cond.LtOrEq
