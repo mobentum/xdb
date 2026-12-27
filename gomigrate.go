@@ -132,6 +132,17 @@ func (m Migrator) Migrate(ctx context.Context) (int, error) {
 	return appliedCount, nil
 }
 
+// Fresh drops every table and view, then runs all migrations from scratch.
+func (m Migrator) Fresh(ctx context.Context) (int, error) {
+	if m.DB == nil {
+		return 0, fmt.Errorf("xdb.Migrator: DB is required")
+	}
+	if err := m.DB.Schema().DropAllTables(ctx); err != nil {
+		return 0, err
+	}
+	return m.Migrate(ctx)
+}
+
 // Rollback runs Down for the migrations in the latest batch in descending Name
 // order, removing each migration's record after its Down succeeds. Migrations
 // with nil Down are recorded as rolled back without calling a callback. It

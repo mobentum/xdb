@@ -65,7 +65,7 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 | `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go` | Generic read helpers, single-row helpers, and offset/keyset iterators |
 | `Field`, `Fields`, `FieldsSnake`, `ColumnName` | `struct.go` | Exported struct column metadata and snake_case helpers |
 | `Migration`, `Migrator` | `gomigrate.go` | Go-defined migrations with `Migrate`, `Rollback`, and `Applied`; independent of golang-migrate SQL files |
-| `SchemaBuilder`, `Blueprint`, `Column` | `schema.go` | Create/drop/rename/inspect tables with dialect-aware column types, modifiers, unique/primary constraints, and indexes |
+| `SchemaBuilder`, `Blueprint`, `Column`, `ForeignKey` | `schema.go` | Create/alter/drop/rename/inspect tables with dialect-aware column types, modifiers, unique/primary constraints, indexes, and foreign keys; `schema_inspect.go` lists tables/views/columns/indexes/FKs/types; `schema_dump.go` dumps/loads SQL |
 
 `DBConfig.SnakeCaseColumns` (or `DB.WithSnakeCase(true)`) opts into snake_case fallback for untagged struct fields in `Struct`/`StructSlice`/auto-column `SELECT`/`ChunkByID`, and swaps in a snake_case `sqlx` mapper so scanning matches. `OrderByRaw(expr, args...)` is supported on SELECT, UPDATE, and DELETE; its arguments are rendered through the dialect placeholder formatter.
 
@@ -138,9 +138,9 @@ Builder `ToSQL()` calls produce canonical `?`-placeholder SQL. The `execContext.
 
 `Migration{Name, Run, Down}` entries are sorted by name and recorded in a bookkeeping table (`xdb_migrations` by default, configurable via `Migrator.Table`). `Migrator.Migrate` runs pending entries in ascending name order and assigns one batch number; `Rollback` runs `Down` for the latest batch in descending order; `Applied` lists recorded names. Each `Run`/`Down` receives the `*DB` directly; wrap inside `db.Tx` for transactional behavior.
 
-### 10. Schema builder (`schema.go`)
+### 10. Schema builder, introspection, and dump (`schema.go`, `schema_inspect.go`, `schema_dump.go`)
 
-`DB.Schema()` and `TxDB.Schema()` return a `SchemaBuilder`. `Create` collects `Blueprint` columns and indexes, validates identifiers, and renders dialect-specific DDL: `SERIAL`/`BIGSERIAL` and `BOOLEAN` on PostgreSQL, `AUTO_INCREMENT` and `TINYINT(1)` on MySQL, and `INTEGER PRIMARY KEY AUTOINCREMENT` on SQLite. `HasTable`/`HasColumn`/`HasColumns` query the dialect's metadata catalog, while `Drop`, `DropIfExists`, and `Rename` emit quoted DDL. `Alter`, foreign keys, and schema dumps are not yet implemented.
+`DB.Schema()` and `TxDB.Schema()` return a `SchemaBuilder`. `Create` collects `Blueprint` columns, indexes, unique/primary constraints, and foreign keys, validates identifiers, and renders dialect-specific DDL: `SERIAL`/`BIGSERIAL` and `BOOLEAN` on PostgreSQL, `AUTO_INCREMENT` and `TINYINT(1)` on MySQL, and `INTEGER PRIMARY KEY AUTOINCREMENT` on SQLite. `Alter` adds/renames/drops columns, adds/drops indexes, and adds foreign keys (except SQLite), and `Drop`, `DropIfExists`, and `Rename` emit quoted DDL. `Tables`, `Views`, `Columns`, `Indexes`, `ForeignKeys`, and PostgreSQL `Types` introspect the dialect catalogs; `HasTable`, `HasColumn`, `HasColumns`, `HasView`, `HasIndex`, and `HasUnique` check existence; `DropAllTables` clears the schema. `DumpSchema`/`LoadSchema` produce and replay portable SQL dumps (best-effort; see limitations).
 
 ## Immutability
 

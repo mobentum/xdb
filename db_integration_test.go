@@ -1665,3 +1665,118 @@ func TestIntegration_CursorPaginate_Errors(t *testing.T) {
 	assert.Error(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestIntegration_SchemaIntrospection_Postgres(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+	schema := d.Schema()
+
+	mock.ExpectQuery(`SELECT c\.relname AS name`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "schema"}).AddRow("users", "public"))
+	tables, err := schema.Tables(ctx)
+	require.NoError(t, err)
+	require.Len(t, tables, 1)
+	assert.Equal(t, "users", tables[0].Name)
+
+	mock.ExpectQuery(`SELECT viewname AS name`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "schema", "definition"}).AddRow("v1", "public", "SELECT 1"))
+	views, err := schema.Views(ctx)
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	assert.Equal(t, "SELECT 1", views[0].Definition)
+
+	mock.ExpectQuery(`SELECT t\.typname AS name`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "schema", "kind"}).AddRow("mood", "public", "enum"))
+	types, err := schema.Types(ctx)
+	require.NoError(t, err)
+	require.Len(t, types, 1)
+	assert.Equal(t, "enum", types[0].Kind)
+
+	mock.ExpectQuery(`SELECT a\.attname AS name`).WithArgs(`"users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "type", "nullable", "default", "auto_increment", "comment"}).
+			AddRow("id", "integer", false, "nextval('users_id_seq'::regclass)", true, "").
+			AddRow("email", "text", true, nil, false, "user email"))
+	cols, err := schema.Columns(ctx, "users")
+	require.NoError(t, err)
+	require.Len(t, cols, 2)
+	assert.True(t, cols[0].AutoIncrement)
+	assert.False(t, cols[0].Nullable)
+	require.NotNil(t, cols[0].Default)
+	assert.Nil(t, cols[1].Default)
+	assert.Equal(t, "user email", cols[1].Comment)
+
+	mock.ExpectQuery(`SELECT ic\.relname AS name`).WithArgs(`"users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "columns", "unique", "primary"}).
+			AddRow("users_pkey", "id", true, true).
+			AddRow("users_email_index", "email", true, false))
+	indexes, err := schema.Indexes(ctx, "users")
+	require.NoError(t, err)
+	require.Len(t, indexes, 2)
+	assert.True(t, indexes[0].Primary)
+	assert.Equal(t, []string{"email"}, indexes[1].Columns)
+
+	mock.ExpectQuery(`SELECT ic\.relname AS name`).WithArgs(`"users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "columns", "unique", "primary"}).
+			AddRow("users_pkey", "id", true, true).
+			AddRow("users_email_index", "email", true, false))
+	ok, err := schema.HasUnique(ctx, "users", "email")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	mock.ExpectQuery(`SELECT c\.conname AS name`).WithArgs(`"users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "columns", "foreign_schema", "foreign_table", "foreign_columns", "on_update", "on_delete"}).
+			AddRow("users_team_id_foreign", "team_id", "public", "teams", "id", "no action", "cascade"))
+	fks, err := schema.ForeignKeys(ctx, "users")
+	require.NoError(t, err)
+	require.Len(t, fks, 1)
+	assert.Equal(t, "teams", fks[0].ForeignTable)
+	assert.Equal(t, "cascade", fks[0].OnDelete)
+
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM information_schema\.views`).WithArgs("v1").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	ok, err = schema.HasView(ctx, "v1")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_SchemaDropAllAndDumpLoad(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+	schema := d.Schema()
+
+	mock.ExpectQuery(`SELECT c\.relname AS name`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "schema"}).AddRow("users", "public"))
+	mock.ExpectQuery(`SELECT viewname AS name`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "schema", "definition"}).AddRow("v1", "public", "SELECT 1"))
+	mock.ExpectExec(`DROP VIEW IF EXISTS "v1"`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DROP TABLE IF EXISTS "users" CASCADE`).WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, schema.DropAllTables(ctx))
+
+	mock.ExpectQuery(`SELECT c\.relname AS name`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "schema"}).AddRow("users", "public"))
+	mock.ExpectQuery(`SELECT c\.conname AS name`).WithArgs(`"users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "columns", "foreign_schema", "foreign_table", "foreign_columns", "on_update", "on_delete"}))
+	mock.ExpectQuery(`SELECT ic\.relname AS name`).WithArgs(`"users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "columns", "unique", "primary"}).
+			AddRow("users_pkey", "id", true, true))
+	mock.ExpectQuery(`SELECT a\.attname AS name`).WithArgs(`"users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "type", "nullable", "default", "auto_increment", "comment"}).
+			AddRow("id", "integer", false, nil, true, ""))
+	mock.ExpectQuery(`SELECT c\.conname AS name`).WithArgs(`"users"`).
+		WillReturnRows(sqlmock.NewRows([]string{"name", "columns", "foreign_schema", "foreign_table", "foreign_columns", "on_update", "on_delete"}))
+	mock.ExpectQuery(`SELECT viewname AS name`).WillReturnRows(sqlmock.NewRows([]string{"name", "schema", "definition"}))
+
+	dump, err := schema.Dump(ctx, true)
+	require.NoError(t, err)
+	assert.Contains(t, string(dump), `CREATE TABLE "users" ("id" SERIAL NOT NULL, PRIMARY KEY ("id"))`)
+
+	mock.ExpectExec(`CREATE TABLE a \(id INTEGER\)`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO a VALUES \(1\)`).WillReturnResult(sqlmock.NewResult(1, 1))
+	require.NoError(t, schema.Load(ctx, []byte("CREATE TABLE a (id INTEGER);\nINSERT INTO a VALUES (1);")))
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}

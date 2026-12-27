@@ -1578,7 +1578,8 @@ func Example_go_migrations() {
 }
 applied, err := m.Migrate(ctx)
 rolledBack, err := m.Rollback(ctx)
-names, err := m.Applied(ctx)`)
+names, err := m.Applied(ctx)
+applied, err = m.Fresh(ctx)`)
 	// Output:
 	// m := xdb.Migrator{
 	//     DB: db,
@@ -1590,6 +1591,7 @@ names, err := m.Applied(ctx)`)
 	// applied, err := m.Migrate(ctx)
 	// rolledBack, err := m.Rollback(ctx)
 	// names, err := m.Applied(ctx)
+	// applied, err = m.Fresh(ctx)
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1735,4 +1737,52 @@ for {
 	//     }
 	//     cursor = page.NextCursor
 	// }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 29: Schema alter, introspection, and dump/load
+// ─────────────────────────────────────────────────────────────
+
+// Example_schema_alter shows adding/renaming/dropping columns and managing indexes.
+func Example_schema_alter() {
+	fmt.Println(`err := db.Schema().Alter(ctx, "users", func(t *xdb.Blueprint) {
+    t.String("nickname").Nullable()
+    t.RenameColumn("name", "full_name")
+    t.DropColumn("nickname")
+    t.Index("full_name")
+    t.DropIndex("users_email_index")
+})`)
+	// Output:
+	// err := db.Schema().Alter(ctx, "users", func(t *xdb.Blueprint) {
+	//     t.String("nickname").Nullable()
+	//     t.RenameColumn("name", "full_name")
+	//     t.DropColumn("nickname")
+	//     t.Index("full_name")
+	//     t.DropIndex("users_email_index")
+	// })
+}
+
+// Example_schema_introspection_dump shows listing schema objects and dumping/loading SQL.
+func Example_schema_introspection_dump() {
+	fmt.Println(`schema := db.Schema()
+tables, err := schema.Tables(ctx)
+views, err := schema.Views(ctx)
+cols, err := schema.Columns(ctx, "users")
+indexes, err := schema.Indexes(ctx, "users")
+fks, err := schema.ForeignKeys(ctx, "users")
+hasIndex, err := schema.HasIndex(ctx, "users", "email")
+hasUnique, err := schema.HasUnique(ctx, "users", "email")
+err = db.DumpSchema(ctx, "schema.sql", true)
+err = db.LoadSchema(ctx, "schema.sql")`)
+	// Output:
+	// schema := db.Schema()
+	// tables, err := schema.Tables(ctx)
+	// views, err := schema.Views(ctx)
+	// cols, err := schema.Columns(ctx, "users")
+	// indexes, err := schema.Indexes(ctx, "users")
+	// fks, err := schema.ForeignKeys(ctx, "users")
+	// hasIndex, err := schema.HasIndex(ctx, "users", "email")
+	// hasUnique, err := schema.HasUnique(ctx, "users", "email")
+	// err = db.DumpSchema(ctx, "schema.sql", true)
+	// err = db.LoadSchema(ctx, "schema.sql")
 }

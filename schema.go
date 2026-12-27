@@ -56,6 +56,7 @@ const (
 
 // Column describes a column in a Blueprint and supports fluent modifiers.
 type Column struct {
+	bp          *Blueprint
 	name        string
 	kind        columnKind
 	length      int
@@ -70,6 +71,95 @@ type Column struct {
 	unique      bool
 	index       bool
 	useCurrent  bool
+}
+
+// Constrained starts a foreign key constraint for this column.
+func (c *Column) Constrained() *ForeignKey {
+	return c.bp.Foreign(c.name)
+}
+
+// ForeignKey describes a foreign key constraint in a Blueprint.
+type ForeignKey struct {
+	columns    []string
+	refTable   string
+	refColumns []string
+	onDelete   string
+	onUpdate   string
+}
+
+// Foreign registers a foreign key constraint over columns.
+func (b *Blueprint) Foreign(columns ...string) *ForeignKey {
+	fk := &ForeignKey{columns: columns}
+	b.foreignKeys = append(b.foreignKeys, fk)
+	return fk
+}
+
+// ForeignID adds a big integer column used as a foreign key.
+func (b *Blueprint) ForeignID(name string) *Column { return b.BigInteger(name) }
+
+// References sets the referenced table and columns.
+func (f *ForeignKey) References(table string, columns ...string) *ForeignKey {
+	f.refTable = table
+	f.refColumns = columns
+	if len(f.refColumns) == 0 {
+		f.refColumns = []string{"id"}
+	}
+	return f
+}
+
+// OnDelete sets the ON DELETE action.
+func (f *ForeignKey) OnDelete(action string) *ForeignKey { f.onDelete = action; return f }
+
+// OnUpdate sets the ON UPDATE action.
+func (f *ForeignKey) OnUpdate(action string) *ForeignKey { f.onUpdate = action; return f }
+
+var fkActions = map[string]bool{
+	"CASCADE": true, "SET NULL": true, "RESTRICT": true, "NO ACTION": true, "SET DEFAULT": true,
+}
+
+func (f *ForeignKey) sql(d Dialect, table string) (string, error) {
+	if len(f.columns) == 0 {
+		return "", fmt.Errorf("foreign key columns are required")
+	}
+	if f.refTable == "" {
+		return "", fmt.Errorf("foreign key referenced table is required")
+	}
+	if len(f.columns) != len(f.refColumns) {
+		return "", fmt.Errorf("foreign key column count does not match referenced columns")
+	}
+	cols, err := quoteIdentList(d, f.columns)
+	if err != nil {
+		return "", err
+	}
+	refTable, err := quoteIdentPath(d, f.refTable)
+	if err != nil {
+		return "", err
+	}
+	refCols, err := quoteIdentList(d, f.refColumns)
+	if err != nil {
+		return "", err
+	}
+	clause := "FOREIGN KEY (" + cols + ") REFERENCES " + refTable + " (" + refCols + ")"
+	if f.onDelete != "" {
+		action := strings.ToUpper(f.onDelete)
+		if !fkActions[action] {
+			return "", fmt.Errorf("invalid ON DELETE action %q", f.onDelete)
+		}
+		clause += " ON DELETE " + action
+	}
+	if f.onUpdate != "" {
+		action := strings.ToUpper(f.onUpdate)
+		if !fkActions[action] {
+			return "", fmt.Errorf("invalid ON UPDATE action %q", f.onUpdate)
+		}
+		clause += " ON UPDATE " + action
+	}
+	return clause, nil
+}
+
+func (f *ForeignKey) constraintName(table string) string {
+	name := strings.ReplaceAll(table, ".", "_") + "_" + strings.Join(f.columns, "_") + "_foreign"
+	return name
 }
 
 // Nullable marks the column as NULLable.
@@ -105,16 +195,21 @@ func (c *Column) Length(n int) *Column { c.length = n; return c }
 
 // Blueprint records columns and indexes while Create builds a table.
 type Blueprint struct {
-	dialect   Dialect
-	table     string
-	columns   []*Column
-	primaries [][]string
-	uniques   [][]string
-	indexes   [][]string
-	err       error
+	dialect     Dialect
+	table       string
+	columns     []*Column
+	primaries   [][]string
+	uniques     [][]string
+	indexes     [][]string
+	foreignKeys []*ForeignKey
+	renames     [][2]string
+	drops       []string
+	dropIndexes []string
+	err         error
 }
 
 func (b *Blueprint) add(c *Column) *Column {
+	c.bp = b
 	b.columns = append(b.columns, c)
 	return c
 }
@@ -256,6 +351,15 @@ func (b *Blueprint) Unique(columns ...string) { b.uniques = append(b.uniques, co
 
 // Index adds an index to create after the table.
 func (b *Blueprint) Index(columns ...string) { b.indexes = append(b.indexes, columns) }
+
+// RenameColumn renames an existing column during Alter.
+func (b *Blueprint) RenameColumn(from, to string) { b.renames = append(b.renames, [2]string{from, to}) }
+
+// DropColumn drops existing columns during Alter.
+func (b *Blueprint) DropColumn(columns ...string) { b.drops = append(b.drops, columns...) }
+
+// DropIndex drops an existing index by name during Alter.
+func (b *Blueprint) DropIndex(name string) { b.dropIndexes = append(b.dropIndexes, name) }
 
 func quoteIdentPath(d Dialect, name string) (string, error) {
 	if name == "" {
@@ -593,6 +697,13 @@ func (s *SchemaBuilder) createStatements(table string, define func(*Blueprint)) 
 		}
 		defs = append(defs, "UNIQUE ("+q+")")
 	}
+	for _, fk := range b.foreignKeys {
+		clause, err := fk.sql(s.dialect, table)
+		if err != nil {
+			return nil, err
+		}
+		defs = append(defs, clause)
+	}
 	stmts := []string{"CREATE TABLE " + qt + " (" + strings.Join(defs, ", ") + ")"}
 	for _, cols := range b.indexes {
 		qcols, err := quoteIdentList(s.dialect, cols)
@@ -617,6 +728,102 @@ func (s *SchemaBuilder) Create(ctx context.Context, table string, define func(*B
 	}
 	for _, stmt := range stmts {
 		if err := s.exec(ctx, "schema.Create", stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *SchemaBuilder) alterStatements(table string, define func(*Blueprint)) ([]string, error) {
+	qt, err := quoteIdentPath(s.dialect, table)
+	if err != nil {
+		return nil, err
+	}
+	b := &Blueprint{dialect: s.dialect, table: table}
+	define(b)
+	if b.err != nil {
+		return nil, b.err
+	}
+	var stmts []string
+	for _, c := range b.columns {
+		def, err := b.columnSQL(c)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, "ALTER TABLE "+qt+" ADD COLUMN "+def)
+		if c.index {
+			b.indexes = append(b.indexes, []string{c.name})
+		}
+	}
+	for _, r := range b.renames {
+		from, err := quoteIdentPath(s.dialect, r[0])
+		if err != nil {
+			return nil, err
+		}
+		to, err := quoteIdentPath(s.dialect, r[1])
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, "ALTER TABLE "+qt+" RENAME COLUMN "+from+" TO "+to)
+	}
+	for _, col := range b.drops {
+		qcol, err := quoteIdentPath(s.dialect, col)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, "ALTER TABLE "+qt+" DROP COLUMN "+qcol)
+	}
+	for _, fk := range b.foreignKeys {
+		if s.dialect.DriverName() == "sqlite3" {
+			return nil, fmt.Errorf("schema alter: adding foreign keys is not supported on SQLite")
+		}
+		clause, err := fk.sql(s.dialect, table)
+		if err != nil {
+			return nil, err
+		}
+		name, err := quoteIdentPath(s.dialect, fk.constraintName(table))
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, "ALTER TABLE "+qt+" ADD CONSTRAINT "+name+" "+clause)
+	}
+	for _, name := range b.dropIndexes {
+		qname, err := quoteIdentPath(s.dialect, name)
+		if err != nil {
+			return nil, err
+		}
+		if s.dialect.DriverName() == "mysql" {
+			stmts = append(stmts, "DROP INDEX "+qname+" ON "+qt)
+		} else {
+			stmts = append(stmts, "DROP INDEX "+qname)
+		}
+	}
+	for _, cols := range b.indexes {
+		qcols, err := quoteIdentList(s.dialect, cols)
+		if err != nil {
+			return nil, err
+		}
+		name := strings.ReplaceAll(table, ".", "_") + "_" + strings.Join(cols, "_") + "_index"
+		qname, err := quoteIdentPath(s.dialect, name)
+		if err != nil {
+			return nil, err
+		}
+		stmts = append(stmts, "CREATE INDEX "+qname+" ON "+qt+" ("+qcols+")")
+	}
+	if len(stmts) == 0 {
+		return nil, fmt.Errorf("schema alter %q: no changes", table)
+	}
+	return stmts, nil
+}
+
+// Alter alters table by adding/renaming/dropping columns, adding/dropping indexes, or adding foreign keys.
+func (s *SchemaBuilder) Alter(ctx context.Context, table string, define func(*Blueprint)) error {
+	stmts, err := s.alterStatements(table, define)
+	if err != nil {
+		return err
+	}
+	for _, stmt := range stmts {
+		if err := s.exec(ctx, "schema.Alter", stmt); err != nil {
 			return err
 		}
 	}

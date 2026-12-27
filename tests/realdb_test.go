@@ -1173,3 +1173,205 @@ func TestRealDB_SimpleAndCursorPagination(t *testing.T) {
 	}
 	assert.Equal(t, []string{"u1", "u2", "u3", "u4", "u5"}, scalar)
 }
+
+func TestRealDB_SchemaIntrospectionAndAlter(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	schema := db.Schema()
+
+	cleanup := func() {
+		_, _ = db.RawExec(context.Background(), `DROP VIEW IF EXISTS schema_children_view`)
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS schema_children_v2`)
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS schema_children`)
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS schema_parents`)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+
+	require.NoError(t, schema.Create(ctx, "schema_parents", func(b *xdb.Blueprint) {
+		b.ID()
+		b.String("name")
+	}))
+	require.NoError(t, schema.Create(ctx, "schema_children", func(b *xdb.Blueprint) {
+		b.ID()
+		b.ForeignID("parent_id").Constrained().References("schema_parents", "id").OnDelete("CASCADE")
+		b.String("email").Unique()
+		b.String("label").Index()
+		b.Boolean("active").Default(true)
+		b.Integer("score").Default(0)
+		b.Timestamps()
+	}))
+	_, err := db.RawExec(ctx, `CREATE VIEW schema_children_view AS SELECT id, email FROM schema_children`)
+	require.NoError(t, err)
+
+	tables, err := schema.Tables(ctx)
+	require.NoError(t, err)
+	names := make([]string, len(tables))
+	for i, tbl := range tables {
+		names[i] = tbl.Name
+	}
+	assert.Contains(t, names, "schema_parents")
+	assert.Contains(t, names, "schema_children")
+
+	views, err := schema.Views(ctx)
+	require.NoError(t, err)
+	var viewFound bool
+	for _, v := range views {
+		if v.Name == "schema_children_view" {
+			viewFound = true
+			assert.NotEmpty(t, v.Definition)
+		}
+	}
+	assert.True(t, viewFound)
+	ok, err := schema.HasView(ctx, "schema_children_view")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	cols, err := schema.Columns(ctx, "schema_children")
+	require.NoError(t, err)
+	colByName := map[string]xdb.ColumnInfo{}
+	for _, c := range cols {
+		colByName[c.Name] = c
+	}
+	idCol, ok := colByName["id"]
+	require.True(t, ok)
+	assert.True(t, idCol.AutoIncrement)
+	if db.Dialect().DriverName() != "sqlite3" {
+		assert.False(t, idCol.Nullable)
+	}
+	require.Contains(t, colByName, "parent_id")
+	assert.False(t, colByName["active"].Nullable)
+
+	ok, err = schema.HasIndex(ctx, "schema_children", "label")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = schema.HasUnique(ctx, "schema_children", "email")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	fks, err := schema.ForeignKeys(ctx, "schema_children")
+	require.NoError(t, err)
+	require.Len(t, fks, 1)
+	assert.Equal(t, []string{"parent_id"}, fks[0].Columns)
+	assert.Equal(t, "schema_parents", fks[0].ForeignTable)
+	assert.Equal(t, []string{"id"}, fks[0].ForeignColumns)
+	assert.Equal(t, "cascade", fks[0].OnDelete)
+
+	require.NoError(t, schema.Alter(ctx, "schema_children", func(b *xdb.Blueprint) {
+		b.String("note").Nullable()
+		b.Integer("rank").Default(0)
+		b.RenameColumn("note", "notes")
+		b.DropColumn("rank")
+		b.Index("notes")
+	}))
+	ok, err = schema.HasColumn(ctx, "schema_children", "notes")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = schema.HasColumn(ctx, "schema_children", "rank")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	ok, err = schema.HasIndex(ctx, "schema_children", "notes")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	require.NoError(t, schema.Alter(ctx, "schema_children", func(b *xdb.Blueprint) {
+		b.DropIndex("schema_children_notes_index")
+	}))
+	ok, err = schema.HasIndex(ctx, "schema_children", "notes")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	require.NoError(t, schema.Rename(ctx, "schema_children", "schema_children_v2"))
+	ok, err = schema.HasTable(ctx, "schema_children_v2")
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+func TestRealDB_MigratorFresh(t *testing.T) {
+	db, _ := newSQLiteFileDB(t)
+	ctx := context.Background()
+
+	m := xdb.Migrator{
+		DB: db,
+		Migrations: []xdb.Migration{{
+			Name: "001_create",
+			Run: func(ctx context.Context, db *xdb.DB) error {
+				_, err := db.RawExec(ctx, `CREATE TABLE fresh_test (id INTEGER PRIMARY KEY)`)
+				return err
+			},
+			Down: func(ctx context.Context, db *xdb.DB) error {
+				_, err := db.RawExec(ctx, `DROP TABLE IF EXISTS fresh_test`)
+				return err
+			},
+		}},
+	}
+	n, err := m.Fresh(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	ok, err := db.Schema().HasTable(ctx, "fresh_test")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	n, err = m.Fresh(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+}
+
+func TestRealDB_SchemaDumpLoad(t *testing.T) {
+	db, _ := newSQLiteFileDB(t)
+	ctx := context.Background()
+	schema := db.Schema()
+
+	require.NoError(t, schema.Create(ctx, "dump_parents", func(b *xdb.Blueprint) {
+		b.ID()
+		b.String("name")
+	}))
+	require.NoError(t, schema.Create(ctx, "dump_children", func(b *xdb.Blueprint) {
+		b.ID()
+		b.ForeignID("parent_id").Constrained().References("dump_parents", "id").OnDelete("CASCADE")
+		b.String("email").Unique()
+		b.String("label").Index()
+		b.Boolean("active").Default(true)
+		b.Integer("score").Default(0)
+		b.Timestamps()
+	}))
+	_, err := db.RawExec(ctx, `CREATE VIEW dump_children_view AS SELECT id, email FROM dump_children`)
+	require.NoError(t, err)
+
+	path := filepath.Join(t.TempDir(), "schema.sql")
+	require.NoError(t, db.DumpSchema(ctx, path, true))
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "CREATE TABLE")
+	assert.Contains(t, string(raw), "dump_children_view")
+
+	require.NoError(t, schema.DropAllTables(ctx))
+	ok, err := schema.HasTable(ctx, "dump_parents")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	require.NoError(t, db.LoadSchema(ctx, path))
+
+	ok, err = schema.HasTable(ctx, "dump_parents")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = schema.HasTable(ctx, "dump_children")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = schema.HasView(ctx, "dump_children_view")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = schema.HasColumn(ctx, "dump_children", "label")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = schema.HasIndex(ctx, "dump_children", "label")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = schema.HasUnique(ctx, "dump_children", "email")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	fks, err := schema.ForeignKeys(ctx, "dump_children")
+	require.NoError(t, err)
+	require.Len(t, fks, 1)
+	assert.Equal(t, "dump_parents", fks[0].ForeignTable)
+}

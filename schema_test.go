@@ -117,3 +117,136 @@ func TestSchemaCreateStatements_Errors(t *testing.T) {
 	_, err = s.createStatements("users", func(b *Blueprint) { b.ID(); b.Index() })
 	assert.Error(t, err)
 }
+
+func TestSchemaCreateForeignKeys(t *testing.T) {
+	tests := []struct {
+		name    string
+		dialect Dialect
+		want    string
+	}{
+		{
+			name:    "postgres",
+			dialect: postgresDialect{},
+			want:    `FOREIGN KEY ("parent_id") REFERENCES "parents" ("id") ON DELETE CASCADE ON UPDATE NO ACTION`,
+		},
+		{
+			name:    "mysql",
+			dialect: mysqlDialect{},
+			want:    "FOREIGN KEY (`parent_id`) REFERENCES `parents` (`id`) ON DELETE CASCADE ON UPDATE NO ACTION",
+		},
+		{
+			name:    "sqlite",
+			dialect: sqliteDialect{},
+			want:    `FOREIGN KEY ("parent_id") REFERENCES "parents" ("id") ON DELETE CASCADE ON UPDATE NO ACTION`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &SchemaBuilder{dialect: tt.dialect}
+			stmts, err := s.createStatements("children", func(b *Blueprint) {
+				b.ID()
+				b.ForeignID("parent_id").Constrained().References("parents", "id").OnDelete("CASCADE").OnUpdate("NO ACTION")
+			})
+			require.NoError(t, err)
+			require.Len(t, stmts, 1)
+			assert.Contains(t, stmts[0], tt.want)
+		})
+	}
+}
+
+func TestSchemaForeignKeyValidation(t *testing.T) {
+	s := &SchemaBuilder{dialect: postgresDialect{}}
+
+	_, err := s.createStatements("children", func(b *Blueprint) {
+		b.ForeignID("parent_id").Constrained()
+	})
+	assert.Error(t, err)
+
+	_, err = s.createStatements("children", func(b *Blueprint) {
+		b.ForeignID("parent_id").Constrained().References("parents")
+		b.Foreign("parent_id", "other").References("parents", "id")
+	})
+	assert.Error(t, err)
+
+	_, err = s.createStatements("children", func(b *Blueprint) {
+		b.ForeignID("parent_id").Constrained().References("parents", "id").OnDelete("EXPLODE")
+	})
+	assert.Error(t, err)
+}
+
+func TestSchemaAlterStatements(t *testing.T) {
+	tests := []struct {
+		name    string
+		dialect Dialect
+		want    []string
+	}{
+		{
+			name:    "postgres",
+			dialect: postgresDialect{},
+			want: []string{
+				`ALTER TABLE "users" ADD COLUMN "name" VARCHAR(255) NOT NULL`,
+				`ALTER TABLE "users" ADD COLUMN "score" INTEGER NOT NULL DEFAULT 0`,
+				`ALTER TABLE "users" ADD COLUMN "team_id" BIGINT NOT NULL`,
+				`ALTER TABLE "users" RENAME COLUMN "name" TO "full_name"`,
+				`ALTER TABLE "users" DROP COLUMN "score"`,
+				`ALTER TABLE "users" ADD CONSTRAINT "users_team_id_foreign" FOREIGN KEY ("team_id") REFERENCES "teams" ("id") ON DELETE CASCADE`,
+				`DROP INDEX "users_email_index"`,
+				`CREATE INDEX "users_full_name_index" ON "users" ("full_name")`,
+			},
+		},
+		{
+			name:    "mysql",
+			dialect: mysqlDialect{},
+			want: []string{
+				"ALTER TABLE `users` ADD COLUMN `name` VARCHAR(255) NOT NULL",
+				"ALTER TABLE `users` ADD COLUMN `score` INT NOT NULL DEFAULT 0",
+				"ALTER TABLE `users` ADD COLUMN `team_id` BIGINT NOT NULL",
+				"ALTER TABLE `users` RENAME COLUMN `name` TO `full_name`",
+				"ALTER TABLE `users` DROP COLUMN `score`",
+				"ALTER TABLE `users` ADD CONSTRAINT `users_team_id_foreign` FOREIGN KEY (`team_id`) REFERENCES `teams` (`id`) ON DELETE CASCADE",
+				"DROP INDEX `users_email_index` ON `users`",
+				"CREATE INDEX `users_full_name_index` ON `users` (`full_name`)",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &SchemaBuilder{dialect: tt.dialect}
+			stmts, err := s.alterStatements("users", func(b *Blueprint) {
+				b.String("name")
+				b.Integer("score").Default(0)
+				b.RenameColumn("name", "full_name")
+				b.DropColumn("score")
+				b.ForeignID("team_id").Constrained().References("teams", "id").OnDelete("CASCADE")
+				b.DropIndex("users_email_index")
+				b.Index("full_name")
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, stmts)
+		})
+	}
+}
+
+func TestSchemaAlter_SQLiteForeignKeyError(t *testing.T) {
+	s := &SchemaBuilder{dialect: sqliteDialect{}}
+	_, err := s.alterStatements("users", func(b *Blueprint) {
+		b.ForeignID("team_id").Constrained().References("teams", "id")
+	})
+	assert.Error(t, err)
+}
+
+func TestSchemaAlter_NoChanges(t *testing.T) {
+	s := &SchemaBuilder{dialect: postgresDialect{}}
+	_, err := s.alterStatements("users", func(b *Blueprint) {})
+	assert.Error(t, err)
+}
+
+func TestSplitSQLStatements(t *testing.T) {
+	sql := "CREATE TABLE a (x TEXT DEFAULT 'a;b');\nINSERT INTO a VALUES ('c;d');\n-- trailing"
+	stmts := splitSQLStatements(sql)
+	assert.Equal(t, []string{
+		"CREATE TABLE a (x TEXT DEFAULT 'a;b')",
+		"INSERT INTO a VALUES ('c;d')",
+		"-- trailing",
+	}, stmts)
+}

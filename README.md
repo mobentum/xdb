@@ -47,7 +47,7 @@ go test -run=Example -v
 - **Struct metadata & snake_case** — exported `Fields`, `FieldsSnake`, `ColumnName`; opt-in `DBConfig.SnakeCaseColumns` / `DB.WithSnakeCase(true)` enables snake_case column fallback and sqlx scanning for untagged fields
 - **Raw ordering** — `OrderByRaw(sql, args...)` on SELECT, UPDATE, and DELETE builders
 - **Returning scans & Truncate** — `One`/`All` scans on `RETURNING` for INSERT/UPDATE/DELETE, plus dialect-aware `DB.Truncate` / `TxDB.Truncate`
-- **Schema builder** — `DB.Schema()` / `TxDB.Schema()` with `Blueprint` column types/modifiers/indexes, `Create`, `Drop`, `DropIfExists`, `Rename`, `HasTable`, `HasColumn`, `HasColumns`
+- **Schema builder** — `DB.Schema()` / `TxDB.Schema()` with `Blueprint` column types/modifiers/indexes/foreign keys, `Create`, `Alter`, `Drop`, `DropIfExists`, `Rename`, `HasTable`/`HasColumn`/`HasColumns`/`HasView`/`HasIndex`/`HasUnique`, list introspection (`Tables`, `Views`, `Columns`, `Indexes`, `ForeignKeys`, `Types`), and SQL `DumpSchema`/`LoadSchema`
 - **Conditional Where** — `WhereIf(cond, pred)` for dynamic filters
 - **Sort whitelist** — `AllowSort(cols...)` prevents ORDER BY injection
 - **Streaming** — `Each()` avoids loading entire result sets
@@ -60,7 +60,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 95 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 97 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -248,6 +248,7 @@ db.MigrateUp(embedFS, "migrations")
 applied, err := xdb.Migrator{DB: db, Migrations: []xdb.Migration{
     {Name: "001_create_users", Run: createUsers, Down: dropUsers},
 }}.Migrate(ctx)
+applied, err = m.Fresh(ctx)
 
 // Raw ordering
 db.Select("id").From("users").OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", id).All(ctx, &users)
@@ -259,7 +260,16 @@ err := db.Schema().Create(ctx, "users", func(t *xdb.Blueprint) {
     t.Boolean("active").Default(true)
     t.Timestamps()
 })
+err = db.Schema().Alter(ctx, "users", func(t *xdb.Blueprint) {
+    t.String("nickname").Nullable()
+    t.Index("nickname")
+})
 ok, err := db.Schema().HasTable(ctx, "users")
+tables, err := db.Schema().Tables(ctx)
+cols, err := db.Schema().Columns(ctx, "users")
+fks, err := db.Schema().ForeignKeys(ctx, "users")
+err = db.DumpSchema(ctx, "schema.sql", true)
+err = db.LoadSchema(ctx, "schema.sql")
 
 // Conditions
 Cond.Eq, Cond.NotEq, Cond.Gt, Cond.Lt, Cond.GtOrEq, Cond.LtOrEq
