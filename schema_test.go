@@ -200,7 +200,7 @@ func TestSchemaAlterStatements(t *testing.T) {
 			want: []string{
 				"ALTER TABLE `users` ADD COLUMN `name` VARCHAR(255) NOT NULL",
 				"ALTER TABLE `users` ADD COLUMN `score` INT NOT NULL DEFAULT 0",
-				"ALTER TABLE `users` ADD COLUMN `team_id` BIGINT NOT NULL",
+				"ALTER TABLE `users` ADD COLUMN `team_id` BIGINT UNSIGNED NOT NULL",
 				"ALTER TABLE `users` RENAME COLUMN `name` TO `full_name`",
 				"ALTER TABLE `users` DROP COLUMN `score`",
 				"ALTER TABLE `users` ADD CONSTRAINT `users_team_id_foreign` FOREIGN KEY (`team_id`) REFERENCES `teams` (`id`) ON DELETE CASCADE",

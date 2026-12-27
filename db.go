@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/jmoiron/sqlx"
 	"github.com/jmoiron/sqlx/reflectx"
 )
@@ -35,6 +37,7 @@ type queryExecutor interface {
 	SelectContext(ctx context.Context, dest any, query string, args ...any) error
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryxContext(ctx context.Context, query string, args ...any) (*sqlx.Rows, error)
+	PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
 }
 
 // execContext carries the execution dependencies shared by all builders.
@@ -46,6 +49,7 @@ type execContext struct {
 	driverName string // "postgres", "mysql", "sqlite3"
 	dialect    Dialect
 	snakeCase  bool
+	encrypter  Encrypter
 	logfn      func(ctx context.Context, op, query string, args []any)
 	errfn      func(op string, err error, query string, args []any) error
 }
@@ -199,6 +203,8 @@ type DB struct {
 	logQueries  bool
 	snakeCase   bool
 	encrypter   Encrypter
+	tracer      trace.Tracer
+	observers   []TransactionObserver
 	dsn         string   // stored for migration support
 	txOverride  *sqlx.Tx // when set, queries use this tx instead of the pool
 	forceWriter bool
@@ -234,12 +240,17 @@ func (d *DB) WithTx(tx *sqlx.Tx) *DB {
 }
 
 func (d *DB) ecFor(ext queryExecutor) execContext {
+	var wrapped queryExecutor = encryptingExecutor{inner: ext, encrypter: d.encrypter}
+	if d.tracer != nil {
+		wrapped = tracingExecutor{inner: wrapped, tracer: d.tracer, system: dbSystem(d.dialect.DriverName())}
+	}
 	return execContext{
-		ext:        encryptingExecutor{inner: ext, encrypter: d.encrypter},
+		ext:        wrapped,
 		pf:         d.pf,
 		driverName: d.dialect.DriverName(),
 		dialect:    d.dialect,
 		snakeCase:  d.snakeCase,
+		encrypter:  d.encrypter,
 		logfn:      d.logQuery,
 		errfn:      d.wrapErr,
 	}
@@ -301,19 +312,23 @@ func New(cfg DBConfig) (*DB, error) {
 	if driver == "" {
 		driver = "postgres"
 	}
+	sqlDriver := driver
+	if driver == "mariadb" {
+		sqlDriver = "mysql"
+	}
 	dialect := resolveDialect(driver)
 	writerDSN := cfg.DSN
 	if cfg.WriteDSN != "" {
 		writerDSN = cfg.WriteDSN
 	}
 
-	db, err := openPool(driver, writerDSN, cfg)
+	db, err := openPool(sqlDriver, writerDSN, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("xdb.New: %w", err)
 	}
 	readers := make([]*sqlx.DB, 0, len(cfg.ReadDSNs))
 	for _, dsn := range cfg.ReadDSNs {
-		reader, err := openPool(driver, dsn, cfg)
+		reader, err := openPool(sqlDriver, dsn, cfg)
 		if err != nil {
 			_ = db.Close()
 			for _, r := range readers {
@@ -363,6 +378,22 @@ func WrapReplicas(writer *sqlx.DB, readers []*sqlx.DB, d Dialect) *DB {
 		pf:      d.Placeholder(),
 		logger:  slog.Default(),
 	}
+}
+
+// WithTransactionObserver returns a copy of DB that reports transaction events
+// to fn for every transaction and nested savepoint.
+func (d *DB) WithTransactionObserver(fn TransactionObserver) *DB {
+	cp := *d
+	cp.observers = append(append([]TransactionObserver(nil), d.observers...), fn)
+	return &cp
+}
+
+// WithTracer returns a copy of DB that creates OpenTelemetry client spans for
+// queries with db.system.name, db.operation.name, and db.query.text attributes.
+func (d *DB) WithTracer(tracer trace.Tracer) *DB {
+	cp := *d
+	cp.tracer = tracer
+	return &cp
 }
 
 // WithEncrypter returns a copy of DB that encrypts Encrypted[...] arguments and
@@ -517,24 +548,57 @@ func (d *DB) UpdateOrInsert(ctx context.Context, table string, attributes, value
 // If fn returns an error the transaction is rolled back.
 // If fn panics the transaction is rolled back and the panic is re-raised.
 func (d *DB) Tx(ctx context.Context, fn func(*TxDB) error) error {
+	start := time.Now()
+	notify := func(kind TransactionEventKind, err error) {
+		for _, o := range d.observers {
+			if o != nil {
+				o(TransactionEvent{Kind: kind, Depth: 1, Err: err, Duration: time.Since(start)})
+			}
+		}
+	}
+	notify(TransactionBegin, nil)
 	tx, err := d.db.BeginTxx(ctx, nil)
 	if err != nil {
+		notify(TransactionRollback, err)
 		return fmt.Errorf("begin tx: %w", err)
 	}
+	tdb := &TxDB{tx: tx, ec: d.ecFor(tx), depth: 1, observers: d.observers, ctx: ctx}
 	defer func() {
 		if p := recover(); p != nil {
 			_ = tx.Rollback()
+			notify(TransactionRollback, fmt.Errorf("panic: %v", p))
 			panic(p)
 		}
 	}()
-	tdb := &TxDB{tx: tx, ec: d.ecFor(tx)}
 	if err := fn(tdb); err != nil {
+		notify(TransactionRollback, err)
 		if rbErr := tx.Rollback(); rbErr != nil {
 			return fmt.Errorf("rollback (%v) after: %w", rbErr, err)
 		}
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		notify(TransactionRollback, err)
+		return err
+	}
+	notify(TransactionCommit, nil)
+	d.runAfterCommit(ctx, tdb.afterCommit)
+	return nil
+}
+
+func (d *DB) runAfterCommit(ctx context.Context, fns []func(context.Context) error) {
+	for _, fn := range fns {
+		if fn == nil {
+			continue
+		}
+		if err := fn(ctx); err != nil {
+			logger := d.logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.ErrorContext(ctx, "xdb: after-commit callback failed", slog.Any("error", err))
+		}
+	}
 }
 
 // ── Raw escape hatches ───────────────────────────────────────

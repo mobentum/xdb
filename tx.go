@@ -3,16 +3,62 @@ package xdb
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 )
 
 // TxDB mirrors *DB but all operations run inside the same transaction.
 // Obtained exclusively via DB.Tx().
+type TransactionEventKind int
+
+const (
+	TransactionBegin TransactionEventKind = iota
+	TransactionCommit
+	TransactionRollback
+	TransactionSavepoint
+	TransactionSavepointRelease
+	TransactionSavepointRollback
+)
+
+// TransactionEvent describes a transaction lifecycle event.
+type TransactionEvent struct {
+	Kind     TransactionEventKind
+	Depth    int
+	Err      error
+	Duration time.Duration
+}
+
+// TransactionObserver receives transaction lifecycle events.
+type TransactionObserver func(TransactionEvent)
+
 type TxDB struct {
-	tx        *sqlx.Tx
-	ec        execContext
-	savepoint int
+	tx          *sqlx.Tx
+	ec          execContext
+	savepoint   int
+	depth       int
+	ctx         context.Context
+	observers   []TransactionObserver
+	afterCommit []func(context.Context) error
+}
+
+// AfterCommit registers fn to run after the outermost transaction commits.
+// Callbacks registered in a nested savepoint are discarded if that savepoint
+// rolls back.
+func (t *TxDB) AfterCommit(fn func(context.Context) error) {
+	t.afterCommit = append(t.afterCommit, fn)
+}
+
+func (t *TxDB) notify(kind TransactionEventKind, err error) {
+	t.notifyDepth(kind, t.depth, err)
+}
+
+func (t *TxDB) notifyDepth(kind TransactionEventKind, depth int, err error) {
+	for _, o := range t.observers {
+		if o != nil {
+			o(TransactionEvent{Kind: kind, Depth: depth, Err: err})
+		}
+	}
 }
 
 // Tx runs fn in a nested savepoint on the transaction, rolling the savepoint back
@@ -26,30 +72,47 @@ func (t *TxDB) baseEc() execContext {
 }
 
 func (t *TxDB) Tx(ctx context.Context, fn func(*TxDB) error) error {
+	depth := t.depth
+	if depth == 0 {
+		depth = 1
+	}
+	depth++
+	t.notifyDepth(TransactionSavepoint, depth, nil)
 	t.savepoint++
 	name := fmt.Sprintf("xdb_sp_%d", t.savepoint)
 	if _, err := t.tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
 		t.savepoint--
+		t.notifyDepth(TransactionSavepointRollback, depth, err)
 		return fmt.Errorf("savepoint: %w", err)
 	}
-	child := &TxDB{tx: t.tx, ec: t.ec, savepoint: t.savepoint}
+	childCtx := t.ctx
+	if childCtx == nil {
+		childCtx = ctx
+	}
+	child := &TxDB{tx: t.tx, ec: t.ec, savepoint: t.savepoint, depth: depth, ctx: childCtx, observers: t.observers}
 	defer func() {
 		if p := recover(); p != nil {
 			_, _ = t.tx.ExecContext(context.Background(), "ROLLBACK TO SAVEPOINT "+name)
 			_, _ = t.tx.ExecContext(context.Background(), "RELEASE SAVEPOINT "+name)
+			child.notify(TransactionSavepointRollback, fmt.Errorf("panic: %v", p))
 			panic(p)
 		}
 	}()
 	if err := fn(child); err != nil {
 		if _, rbErr := t.tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+name); rbErr != nil {
+			child.notify(TransactionSavepointRollback, rbErr)
 			return fmt.Errorf("savepoint rollback (%v) after: %w", rbErr, err)
 		}
 		_, _ = t.tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name)
+		child.notify(TransactionSavepointRollback, err)
 		return err
 	}
 	if _, err := t.tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+		child.notify(TransactionSavepointRollback, err)
 		return fmt.Errorf("savepoint release: %w", err)
 	}
+	t.afterCommit = append(t.afterCommit, child.afterCommit...)
+	child.notify(TransactionSavepointRelease, nil)
 	return nil
 }
 

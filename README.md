@@ -25,10 +25,11 @@ go test -run=Example -v
 - **Fluent immutable builders** — every chain method returns a new copy; fork freely
 - **Multi-dialect** — PostgreSQL (`$N`), MySQL/SQLite (`?`), dialect-aware ON CONFLICT / ON DUPLICATE KEY, and a dialect-aware render step (ILIKE → `LOWER() LIKE` on MySQL, plain `LIKE` on SQLite)
 - **Error translation** — driver errors mapped to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization` / `ErrDeadlock`, `ErrLockTimeout`, `ErrCheckViolation`, `ErrNotNullViolation`, `ErrConnection`, plus `ErrMultipleRows` from `Sole`
-- **Observability** — configurable structured logging via `slog`, errors include SQL and args via `QueryError`
+- **Observability** — configurable structured logging via `slog`, errors include SQL and args via `QueryError`, optional OpenTelemetry client spans via `WithTracer`, and transaction lifecycle observers via `WithTransactionObserver`
 - **Locking** — `ForUpdate().SkipLocked()`, `ForShare().NoWait()`, `Of(tables...)`
 - **Pagination** — `Paginate[T]` (2 round-trips), `PaginateWithCount[T]` (1 round-trip via `COUNT(*) OVER()`), `SimplePaginate[T]` (no COUNT; `HasMore`), and keyset `CursorPaginate[T]`
-- **Transactions** — `DB.Tx()` with auto-rollback on error or panic, nested `TxDB.Tx()` savepoints, and `DB.TxRetry()` retries on serialization/lock timeout
+- **Transactions** — `DB.Tx()` with auto-rollback on error or panic, nested `TxDB.Tx()` savepoints, `DB.TxRetry()` retries on serialization/lock timeout, `TxDB.AfterCommit` callbacks, and transaction lifecycle observers
+- **Prepared statements** — `DB.PrepareContext` / `TxDB.PrepareContext` return transaction-routed `PreparedStmt` with `Exec`/`One`/`All`/`Queryx`
 - **Read replicas** — `DBConfig.WriteDSN` / `ReadDSNs` (or `WrapReplicas`); SELECT/read helpers use a random reader outside transactions, writes/transactions/schema/migrations use the writer, and `Writer()` forces sticky reads
 - **CTE** — `CTE().WithCTE()` / `WithSelectCTE()` for common table expressions
 - **UNION / INTERSECT / EXCEPT** — `Union()`, `Intersect()`, `Except()` with `All` variants
@@ -65,7 +66,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 103 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 106 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -212,6 +213,13 @@ db.Tx(ctx, func(tx *xdb.TxDB) error {
     })
 })
 err := db.TxRetry(ctx, 3, func(tx *xdb.TxDB) error { /* retried on ErrSerialization/ErrLockTimeout */ return nil })
+db.Tx(ctx, func(tx *xdb.TxDB) error {
+    tx.AfterCommit(func(ctx context.Context) error { /* runs after outermost commit */ return nil })
+    return nil
+})
+db = db.WithTransactionObserver(func(ev xdb.TransactionEvent) { /* Begin/Commit/Rollback/Savepoint */ })
+db = db.WithTracer(otel.Tracer("app/db"))
+stmt, err := db.PrepareContext(ctx, "SELECT name FROM users WHERE id = $1")
 
 // Pagination
 result, _ := xdb.Paginate[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
@@ -314,6 +322,6 @@ db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
 | MySQL / MariaDB | `?` | ❌ (< 8.0.21) | `go-sql-driver/mysql` |
 | SQLite | `?` | ✅ (≥ 3.35) | `mattn/go-sqlite3` or `modernc.org/sqlite` |
 
-All three dialects are exercised against real databases in CI (sqlite3, postgres:16, mysql:8) and locally via `tests/docker-compose.yml`. MySQL migrations via golang-migrate require a DSN with `multiStatements=true`; see `make test-realdb-mysql`. For the `WrapWithDialect` escape hatch, use the exported dialect constructors `xdb.Postgres()`, `xdb.MySQL()`, `xdb.SQLite()`.
+All dialects are exercised against real databases in CI (sqlite3, postgres:16, mysql:8, mariadb:11) and locally via `tests/docker-compose.yml`. `Driver: "mariadb"` is accepted as an alias for the MySQL driver. See `make test-realdb-mariadb`. MySQL migrations via golang-migrate require a DSN with `multiStatements=true`; see `make test-realdb-mysql`. For the `WrapWithDialect` escape hatch, use the exported dialect constructors `xdb.Postgres()`, `xdb.MySQL()`, `xdb.SQLite()`.
 
 `InsertGetID` uses `RETURNING id` on PostgreSQL and `LastInsertId` on MySQL/SQLite; use `InsertGetIDColumn(ctx, column)` when the generated key is not named `id`. `UpdateOrInsert` checks existence before writing, so concurrent callers can race; prefer `OnConflictDoUpdate` with a unique index when atomic deduplication is required.

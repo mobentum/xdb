@@ -34,7 +34,7 @@ func testDB(tb testing.TB) *xdb.DB {
 		switch driver {
 		case "postgres":
 			dsn = pgDefaultDSN()
-		case "mysql":
+		case "mysql", "mariadb":
 			dsn = mysqlDefaultDSN()
 		default:
 			dsn = ":memory:"
@@ -76,8 +76,9 @@ func mysqlDefaultDSN() string {
 // requireMySQL skips the test unless running against a MySQL driver.
 func requireMySQL(tb testing.TB) {
 	tb.Helper()
-	if os.Getenv("XDB_TEST_DRIVER") != "mysql" {
-		tb.Skip("requires XDB_TEST_DRIVER=mysql")
+	driver := os.Getenv("XDB_TEST_DRIVER")
+	if driver != "mysql" && driver != "mariadb" {
+		tb.Skip("requires XDB_TEST_DRIVER=mysql or mariadb")
 	}
 }
 
@@ -102,7 +103,7 @@ func resetTestSchema(tb testing.TB, db *xdb.DB) {
 // so it uses VARCHAR with the InnoDB engine.
 func usersTableSQL(driver string) string {
 	switch driver {
-	case "mysql":
+	case "mysql", "mariadb":
 		return `CREATE TABLE users (
 			id    VARCHAR(255) PRIMARY KEY,
 			name  VARCHAR(255) NOT NULL,

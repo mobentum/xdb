@@ -72,6 +72,7 @@ type Column struct {
 	unique      bool
 	index       bool
 	useCurrent  bool
+	unsigned    bool
 	dimensions  int
 }
 
@@ -97,7 +98,12 @@ func (b *Blueprint) Foreign(columns ...string) *ForeignKey {
 }
 
 // ForeignID adds a big integer column used as a foreign key.
-func (b *Blueprint) ForeignID(name string) *Column { return b.BigInteger(name) }
+// On MySQL it is unsigned to match BigIncrements primary keys.
+func (b *Blueprint) ForeignID(name string) *Column {
+	c := b.BigInteger(name)
+	c.unsigned = true
+	return c
+}
 
 // References sets the referenced table and columns.
 func (f *ForeignKey) References(table string, columns ...string) *ForeignKey {
@@ -194,6 +200,9 @@ func (c *Column) UseCurrent() *Column { c.useCurrent = true; return c }
 
 // Length sets the length for string and char columns.
 func (c *Column) Length(n int) *Column { c.length = n; return c }
+
+// Unsigned marks an integer column as unsigned on MySQL/MariaDB.
+func (c *Column) Unsigned() *Column { c.unsigned = true; return c }
 
 // Blueprint records columns and indexes while Create builds a table.
 type Blueprint struct {
@@ -413,6 +422,9 @@ func (b *Blueprint) columnType(c *Column) (string, error) {
 		}
 	case colInteger:
 		if mysql {
+			if c.unsigned {
+				return "INT UNSIGNED", nil
+			}
 			return "INT", nil
 		}
 		return "INTEGER", nil
@@ -420,15 +432,24 @@ func (b *Blueprint) columnType(c *Column) (string, error) {
 		if sqlite {
 			return "INTEGER", nil
 		}
+		if mysql && c.unsigned {
+			return "BIGINT UNSIGNED", nil
+		}
 		return "BIGINT", nil
 	case colSmallInteger:
 		if sqlite {
 			return "INTEGER", nil
 		}
+		if mysql && c.unsigned {
+			return "SMALLINT UNSIGNED", nil
+		}
 		return "SMALLINT", nil
 	case colTinyInteger:
 		switch {
 		case mysql:
+			if c.unsigned {
+				return "TINYINT UNSIGNED", nil
+			}
 			return "TINYINT", nil
 		case sqlite:
 			return "INTEGER", nil

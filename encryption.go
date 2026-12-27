@@ -323,3 +323,7 @@ func (e encryptingExecutor) QueryxContext(ctx context.Context, query string, arg
 	}
 	return e.inner.QueryxContext(ctx, query, a...)
 }
+
+func (e encryptingExecutor) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	return e.inner.PrepareContext(ctx, query)
+}

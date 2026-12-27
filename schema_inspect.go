@@ -149,7 +149,7 @@ func (s *SchemaBuilder) Columns(ctx context.Context, table string) ([]ColumnInfo
 	var args []any
 	switch s.dialect.DriverName() {
 	case "mysql":
-		query = "SELECT column_name AS `name`, column_type AS `type`, (is_nullable = 'YES') AS `nullable`, column_default AS `default`, (extra LIKE '%auto_increment%') AS `auto_increment`, column_comment AS `comment` FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position"
+		query = "SELECT column_name AS `name`, column_type AS `type`, (is_nullable = 'YES') AS `nullable`, nullif(column_default, 'NULL') AS `default`, (extra LIKE '%auto_increment%') AS `auto_increment`, column_comment AS `comment` FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? ORDER BY ordinal_position"
 		args = []any{name}
 	case "sqlite3":
 		query = `SELECT name, type, ("notnull" = 0) AS nullable, dflt_value AS "default",

@@ -14,6 +14,10 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mobentum/xdb"
 )
@@ -1941,5 +1945,263 @@ func TestIntegration_EncryptedValuesInTx(t *testing.T) {
 		return err
 	})
 	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_PreparedStatements(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectPrepare(`SELECT id, name FROM users WHERE id = \$1`).
+		ExpectQuery().
+		WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice"))
+	stmt, err := d.PrepareContext(ctx, "SELECT id, name FROM users WHERE id = $1")
+	require.NoError(t, err)
+	var u struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	require.NoError(t, stmt.One(ctx, &u, "u1"))
+	assert.Equal(t, "Alice", u.Name)
+	require.NoError(t, stmt.Close())
+
+	mock.ExpectPrepare(`INSERT INTO users \(id,name\) VALUES \(\$1,\$2\)`).
+		ExpectExec().
+		WithArgs("u2", "Bob").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	execStmt, err := d.PrepareContext(ctx, "INSERT INTO users (id,name) VALUES ($1,$2)")
+	require.NoError(t, err)
+	_, err = execStmt.Exec(ctx, "u2", "Bob")
+	require.NoError(t, err)
+	require.NoError(t, execStmt.Close())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_PreparedStatementsInTx(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectBegin()
+	mock.ExpectPrepare(`INSERT INTO users \(id\) VALUES \(\$1\)`).
+		ExpectExec().
+		WithArgs("u1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	err := d.Tx(ctx, func(tx *xdb.TxDB) error {
+		stmt, err := tx.PrepareContext(ctx, "INSERT INTO users (id) VALUES ($1)")
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		_, err = stmt.Exec(ctx, "u1")
+		return err
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_AfterCommit(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	var order []string
+	mock.ExpectBegin()
+	mock.ExpectCommit()
+	err := d.Tx(ctx, func(tx *xdb.TxDB) error {
+		tx.AfterCommit(func(context.Context) error {
+			order = append(order, "first")
+			return nil
+		})
+		tx.AfterCommit(func(context.Context) error {
+			order = append(order, "second")
+			return errors.New("callback failed")
+		})
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first", "second"}, order)
+
+	called := false
+	mock.ExpectBegin()
+	mock.ExpectRollback()
+	err = d.Tx(ctx, func(tx *xdb.TxDB) error {
+		tx.AfterCommit(func(context.Context) error {
+			called = true
+			return nil
+		})
+		return errors.New("abort")
+	})
+	require.Error(t, err)
+	assert.False(t, called)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`SAVEPOINT xdb_sp_1`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`ROLLBACK TO SAVEPOINT xdb_sp_1`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`RELEASE SAVEPOINT xdb_sp_1`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+	innerCalled := false
+	outerCalled := false
+	err = d.Tx(ctx, func(tx *xdb.TxDB) error {
+		tx.AfterCommit(func(context.Context) error { outerCalled = true; return nil })
+		innerErr := tx.Tx(ctx, func(inner *xdb.TxDB) error {
+			inner.AfterCommit(func(context.Context) error { innerCalled = true; return nil })
+			return errors.New("abort inner")
+		})
+		require.Error(t, innerErr)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.True(t, outerCalled)
+	assert.False(t, innerCalled)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`SAVEPOINT xdb_sp_1`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`RELEASE SAVEPOINT xdb_sp_1`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+	innerCalled = false
+	outerCalled = false
+	err = d.Tx(ctx, func(tx *xdb.TxDB) error {
+		tx.AfterCommit(func(context.Context) error { outerCalled = true; return nil })
+		return tx.Tx(ctx, func(inner *xdb.TxDB) error {
+			inner.AfterCommit(func(context.Context) error { innerCalled = true; return nil })
+			return nil
+		})
+	})
+	require.NoError(t, err)
+	assert.True(t, outerCalled)
+	assert.True(t, innerCalled)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_TransactionObserver(t *testing.T) {
+	d, mock := newMock(t)
+	var events []xdb.TransactionEvent
+	d = d.WithTransactionObserver(func(ev xdb.TransactionEvent) { events = append(events, ev) })
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO users \(id\) VALUES \(\$1\)`).WithArgs("u1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`SAVEPOINT xdb_sp_1`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`RELEASE SAVEPOINT xdb_sp_1`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	err := d.Tx(ctx, func(tx *xdb.TxDB) error {
+		if _, err := tx.Insert("users").Columns("id").Values("u1").Exec(ctx); err != nil {
+			return err
+		}
+		return tx.Tx(ctx, func(inner *xdb.TxDB) error { return nil })
+	})
+	require.NoError(t, err)
+	require.Len(t, events, 4)
+	assert.Equal(t, xdb.TransactionBegin, events[0].Kind)
+	assert.Equal(t, 1, events[0].Depth)
+	assert.Equal(t, xdb.TransactionSavepoint, events[1].Kind)
+	assert.Equal(t, 2, events[1].Depth)
+	assert.Equal(t, xdb.TransactionSavepointRelease, events[2].Kind)
+	assert.Equal(t, xdb.TransactionCommit, events[3].Kind)
+	assert.NoError(t, events[3].Err)
+
+	mock.ExpectBegin()
+	mock.ExpectRollback()
+	err = d.Tx(ctx, func(tx *xdb.TxDB) error { return errors.New("nope") })
+	require.Error(t, err)
+	require.Len(t, events, 6)
+	assert.Equal(t, xdb.TransactionRollback, events[5].Kind)
+	assert.Error(t, events[5].Err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+type capturedSpan struct {
+	noop.Span
+	name   string
+	attrs  []attribute.KeyValue
+	kind   trace.SpanKind
+	ended  bool
+	code   codes.Code
+	status string
+	errs   []error
+}
+
+func (s *capturedSpan) End(...trace.SpanEndOption) { s.ended = true }
+func (s *capturedSpan) RecordError(err error, _ ...trace.EventOption) {
+	s.errs = append(s.errs, err)
+}
+func (s *capturedSpan) SetStatus(code codes.Code, desc string) {
+	s.code = code
+	s.status = desc
+}
+func (s *capturedSpan) IsRecording() bool { return !s.ended }
+
+type capturedTracer struct {
+	noop.Tracer
+	spans []*capturedSpan
+}
+
+func (t *capturedTracer) Start(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
+	cfg := trace.NewSpanStartConfig(opts...)
+	span := &capturedSpan{name: name, attrs: cfg.Attributes(), kind: cfg.SpanKind()}
+	t.spans = append(t.spans, span)
+	return ctx, span
+}
+
+func spanAttr(span *capturedSpan, key string) string {
+	for _, kv := range span.attrs {
+		if string(kv.Key) == key {
+			return kv.Value.AsString()
+		}
+	}
+	return ""
+}
+
+func TestIntegration_Tracing(t *testing.T) {
+	d, mock := newMock(t)
+	tracer := &capturedTracer{}
+	d = d.WithTracer(tracer)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectQuery(`SELECT id, name FROM users WHERE id = \$1`).WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice"))
+	var u struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	require.NoError(t, d.Select("id", "name").From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &u))
+	require.Len(t, tracer.spans, 1)
+	span := tracer.spans[0]
+	assert.True(t, span.ended)
+	assert.Equal(t, "db.query", span.name)
+	assert.Equal(t, trace.SpanKindClient, span.kind)
+	assert.Equal(t, "postgresql", spanAttr(span, "db.system.name"))
+	assert.Equal(t, "SELECT", spanAttr(span, "db.operation.name"))
+	assert.Equal(t, "SELECT id, name FROM users WHERE id = $1", spanAttr(span, "db.query.text"))
+
+	mock.ExpectExec(`INSERT INTO users \(id\) VALUES \(\$1\)`).WithArgs("u1").
+		WillReturnError(errors.New("duplicate key value violates unique constraint"))
+	_, err := d.Insert("users").Columns("id").Values("u1").Exec(ctx)
+	require.Error(t, err)
+	require.Len(t, tracer.spans, 2)
+	span = tracer.spans[1]
+	assert.True(t, span.ended)
+	assert.Equal(t, codes.Error, span.code)
+	assert.NotEmpty(t, span.errs)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id FROM users`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("u1"))
+	mock.ExpectCommit()
+	require.NoError(t, d.Tx(ctx, func(tx *xdb.TxDB) error {
+		var ids []string
+		return tx.Select("id").From("users").All(ctx, &ids)
+	}))
+	require.Len(t, tracer.spans, 3)
+	assert.True(t, tracer.spans[2].ended)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

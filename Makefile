@@ -1,4 +1,4 @@
-.PHONY: all build vet test test-verbose test-integration test-realdb test-realdb-mysql docker-up docker-down verify coverage clean
+.PHONY: all build vet test test-verbose test-integration test-realdb test-realdb-mysql test-realdb-mariadb docker-up docker-down verify coverage clean
 
 GO ?= go
 
@@ -29,6 +29,10 @@ test-realdb:
 # multiStatements=true is required by the golang-migrate MySQL driver.
 test-realdb-mysql:
 	XDB_TEST_DRIVER=mysql XDB_TEST_DSN="xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true&multiStatements=true" $(GO) test ./tests/ -count=1 -tags=realdb -v
+
+# MariaDB realdb tests against the docker-compose mariadb service (port 3307).
+test-realdb-mariadb:
+	XDB_TEST_DRIVER=mariadb XDB_TEST_DSN="xdb:xdb@tcp(127.0.0.1:3307)/xdb_test?parseTime=true&multiStatements=true" $(GO) test ./tests/ -count=1 -tags=realdb -v
 
 verify:
 	$(GO) test ./... -count=1 -tags=integration -v

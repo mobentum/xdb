@@ -53,8 +53,8 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 
 | Type | File | Purpose |
 |---|---|---|---|
-| `DB` | `db.go` | Writer pool + optional read replicas, builder constructors, `Tx`, `TxRetry`, `UpdateOrInsert`, `Truncate`, `WithSnakeCase`, `Writer`, raw SQL |
-| `TxDB` | `tx.go` | Transaction handle; same builders as `DB`, plus nested `Tx` savepoints, `UpdateOrInsert`, and `Truncate` |
+| `DB` | `db.go` | Writer pool + optional read replicas, builder constructors, `Tx`, `TxRetry`, `UpdateOrInsert`, `Truncate`, `WithSnakeCase`, `WithEncrypter`, `WithTracer`, `WithTransactionObserver`, `PrepareContext`, `Writer`, raw SQL |
+| `TxDB` | `tx.go` | Transaction handle; same builders as `DB`, plus nested `Tx` savepoints, `AfterCommit`, `UpdateOrInsert`, `Truncate`, and `PrepareContext` |
 | `SelectBuilder` | `select.go` | SELECT query builder: typed joins, subquery joins, `OrderByRaw`, `Distinct`, `Columns`/`Reselect`, `Count`/`CountDistinct`, `Exists` |
 | `InsertBuilder` | `mutate.go` | INSERT query builder: `BatchSize`, `Returning` with `One`/`All`, `OnConflict`, `OnConflictDoNothing`, `OnConflictDoUpdate`, `InsertGetID` |
 | `UpdateBuilder` | `mutate.go` | UPDATE query builder: `Set`, `SetExpr`, `Increment`, `Decrement`, `From`, `OrderBy`/`OrderByRaw`, `Limit`, `Returning` with `One`/`All` |
@@ -68,6 +68,9 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 | `Encrypter`, `AESEncrypter`, `Encrypted[T]` | `encryption.go` | AES-GCM encrypter plus transparent argument encryption and destination decryption wrapper |
 | `FullText`, `SearchMode` | `search.go` | Full-text search predicates and relevance ordering for PostgreSQL/MySQL |
 | `Vector` | `vector.go` | pgvector value/scan, similarity filtering, and distance ordering |
+| `PreparedStmt` | `prepared.go` | Prepared statement wrapper with `Exec`/`One`/`All`/`Queryx` and encryption support |
+| `TransactionObserver`, `TransactionEvent` | `tx.go` | Observer hooks for begin/commit/rollback/savepoint events |
+| `tracingExecutor` | `tracing.go` | OpenTelemetry client span wrapper for query executor methods |
 | `Migration`, `Migrator` | `gomigrate.go` | Go-defined migrations with `Migrate`, `Rollback`, and `Applied`; independent of golang-migrate SQL files |
 | `SchemaBuilder`, `Blueprint`, `Column`, `ForeignKey` | `schema.go` | Create/alter/drop/rename/inspect tables with dialect-aware column types, modifiers, unique/primary constraints, indexes, and foreign keys; `schema_inspect.go` lists tables/views/columns/indexes/FKs/types; `schema_dump.go` dumps/loads SQL |
 
@@ -149,6 +152,10 @@ Builder `ToSQL()` calls produce canonical `?`-placeholder SQL. The `execContext.
 ### 9b. Encryption, full-text, and vectors (`encryption.go`, `search.go`, `vector.go`)
 
 `WithEncrypter` installs an `Encrypter` on the execution wrapper: `Encrypted[T]` arguments are encrypted before binding, and `Encrypted[T]` destination fields are decrypted after scanning by a cached reflection walk. `NewAESEncrypter` provides AES-GCM with random nonces and base64 text. `WhereFullText`/`OrderByRelevance` render PostgreSQL `to_tsvector`/`tsquery` or MySQL `MATCH ... AGAINST` SQL at builder time; `Blueprint.FullText` creates matching indexes. Vector helpers support PostgreSQL pgvector (`<=>`, `?::vector`) with `Vector` implementing `driver.Valuer`/`sql.Scanner`; `Blueprint.Vector` renders `vector(n)`.
+
+### 9c. Prepared statements, transaction hooks, and tracing (`prepared.go`, `tx.go`, `tracing.go`)
+
+`PrepareContext` prepares statements through the active executor (writer pool or transaction) and returns a `PreparedStmt` whose `Exec`/`One`/`All`/`Queryx` methods log and wrap errors and participate in encryption. `TxDB.AfterCommit` queues callbacks for successful root commits (nested savepoints merge on release and discard on rollback). `WithTransactionObserver` reports lifecycle events with depth/duration/error, and `WithTracer` wraps the executor with OpenTelemetry client spans carrying `db.system.name`, `db.operation.name`, and `db.query.text`.
 
 ### 10. Schema builder, introspection, and dump (`schema.go`, `schema_inspect.go`, `schema_dump.go`)
 

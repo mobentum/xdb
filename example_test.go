@@ -1928,3 +1928,82 @@ func Example_vector() {
 	// SELECT * FROM documents WHERE ("embedding" <=> $1::vector) <= $2 ORDER BY ("embedding" <=> $3::vector)
 	// [[0.1 0.2] 0.25 [0.1 0.2]]
 }
+
+// ─────────────────────────────────────────────────────────────
+// Suite 33: Prepared statements, transaction hooks, tracing
+// ─────────────────────────────────────────────────────────────
+
+// Example_prepared_statements shows preparing a statement on a connection or transaction.
+func Example_prepared_statements() {
+	fmt.Println(`stmt, err := db.PrepareContext(ctx, "SELECT id, name FROM users WHERE id = $1")
+defer stmt.Close()
+
+var u User
+err = stmt.One(ctx, &u, "u1")
+
+txStmt, err := tx.PrepareContext(ctx, "INSERT INTO users (id, name) VALUES ($1, $2)")
+_, err = txStmt.Exec(ctx, "u2", "Bob")`)
+	// Output:
+	// stmt, err := db.PrepareContext(ctx, "SELECT id, name FROM users WHERE id = $1")
+	// defer stmt.Close()
+	//
+	// var u User
+	// err = stmt.One(ctx, &u, "u1")
+	//
+	// txStmt, err := tx.PrepareContext(ctx, "INSERT INTO users (id, name) VALUES ($1, $2)")
+	// _, err = txStmt.Exec(ctx, "u2", "Bob")
+}
+
+// Example_after_commit shows AfterCommit callbacks and transaction observers.
+func Example_after_commit() {
+	fmt.Println(`db = db.WithTransactionObserver(func(ev xdb.TransactionEvent) {
+    log.Println("tx", ev.Kind, ev.Depth, ev.Err)
+})
+
+err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+    tx.AfterCommit(func(ctx context.Context) error {
+        return sendWelcomeEmail(ctx, userID)
+    })
+    return tx.Tx(ctx, func(inner *xdb.TxDB) error {
+        inner.AfterCommit(func(ctx context.Context) error {
+            // discarded if this savepoint rolls back
+            return syncSearchIndex(ctx, userID)
+        })
+        return nil
+    })
+})`)
+	// Output:
+	// db = db.WithTransactionObserver(func(ev xdb.TransactionEvent) {
+	//     log.Println("tx", ev.Kind, ev.Depth, ev.Err)
+	// })
+	//
+	// err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+	//     tx.AfterCommit(func(ctx context.Context) error {
+	//         return sendWelcomeEmail(ctx, userID)
+	//     })
+	//     return tx.Tx(ctx, func(inner *xdb.TxDB) error {
+	//         inner.AfterCommit(func(ctx context.Context) error {
+	//             // discarded if this savepoint rolls back
+	//             return syncSearchIndex(ctx, userID)
+	//         })
+	//         return nil
+	//     })
+	// })
+}
+
+// Example_tracing shows OpenTelemetry tracing via WithTracer.
+func Example_tracing() {
+	fmt.Println(`tracer := otel.Tracer("app/db")
+db = db.WithTracer(tracer)
+
+// Queries create client spans named "db.query" with db.system.name,
+// db.operation.name, and db.query.text attributes.
+users, err := db.Select("id", "name").From("users").All(ctx, &users)`)
+	// Output:
+	// tracer := otel.Tracer("app/db")
+	// db = db.WithTracer(tracer)
+	//
+	// // Queries create client spans named "db.query" with db.system.name,
+	// // db.operation.name, and db.query.text attributes.
+	// users, err := db.Select("id", "name").From("users").All(ctx, &users)
+}
