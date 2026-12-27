@@ -277,3 +277,79 @@ func TestTranslateError_Sentinels(t *testing.T) {
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+func TestSelectBuilder_JoinSub(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder}
+	base := SelectBuilder{ec: ec, data: selectData{columns: []string{"orders.id"}, from: "orders"}}
+	sub := SelectBuilder{ec: ec, data: selectData{
+		columns:    []string{"user_id"},
+		from:       "payments",
+		wherePreds: []Predicate{Cond.Eq("total", 100)},
+	}}
+
+	sql, args, err := base.JoinSub(sub, "p", "p.user_id", "=", "orders.user_id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT orders.id FROM orders JOIN (SELECT user_id FROM payments WHERE total = $1) AS p ON p.user_id = orders.user_id", sql)
+	assert.Equal(t, []any{100}, args)
+
+	sql, _, err = base.LeftJoinSub(sub, "p", "p.user_id", "=", "orders.user_id").ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "LEFT JOIN (SELECT user_id FROM payments")
+
+	sql, _, err = base.RightJoinSub(sub, "p", "p.user_id", "=", "orders.user_id").ToSQL()
+	require.NoError(t, err)
+	assert.Contains(t, sql, "RIGHT JOIN (SELECT user_id FROM payments")
+
+	sql, _, err = base.JoinSub(sub, "p", "", "", "").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT orders.id FROM orders JOIN (SELECT user_id FROM payments WHERE total = $1) AS p", sql)
+}
+
+func TestCond_ExistsAndSubquery(t *testing.T) {
+	sub := SelectBuilder{data: selectData{
+		columns:    []string{"1"},
+		from:       "orders",
+		wherePreds: []Predicate{Cond.Eq("user_id", "u1")},
+	}}
+
+	sql, args, err := Cond.Exists(sub).ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "EXISTS (SELECT 1 FROM orders WHERE user_id = ?)", sql)
+	assert.Equal(t, []any{"u1"}, args)
+
+	sql, args, err = Cond.NotExists(sub).ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "NOT EXISTS (SELECT 1 FROM orders WHERE user_id = ?)", sql)
+	assert.Equal(t, []any{"u1"}, args)
+
+	sql, args, err = Cond.InSubquery("id", sub).ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "id IN (SELECT 1 FROM orders WHERE user_id = ?)", sql)
+	assert.Equal(t, []any{"u1"}, args)
+
+	sql, args, err = Cond.NotInSubquery("id", sub).ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "id NOT IN (SELECT 1 FROM orders WHERE user_id = ?)", sql)
+	assert.Equal(t, []any{"u1"}, args)
+}
+
+func TestSelectBuilder_SubqueryPredicatesPostgresNumbering(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder}
+	sub := SelectBuilder{data: selectData{
+		columns:    []string{"1"},
+		from:       "orders",
+		wherePreds: []Predicate{Cond.Eq("user_id", "u1")},
+	}}
+	sb := SelectBuilder{ec: ec, data: selectData{
+		columns: []string{"*"},
+		from:    "users",
+		wherePreds: []Predicate{
+			Cond.Exists(sub),
+			Cond.Eq("active", true),
+		},
+	}}
+	sql, args, err := sb.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM users WHERE EXISTS (SELECT 1 FROM orders WHERE user_id = $1) AND active = $2", sql)
+	assert.Equal(t, []any{"u1", true}, args)
+}

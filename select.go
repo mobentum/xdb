@@ -82,6 +82,21 @@ func (b SelectBuilder) CrossJoin(table string) SelectBuilder {
 	return b
 }
 
+func (b SelectBuilder) JoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
+	b.data = b.data.JoinSub(sub.data, alias, first, operator, second)
+	return b
+}
+
+func (b SelectBuilder) LeftJoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
+	b.data = b.data.LeftJoinSub(sub.data, alias, first, operator, second)
+	return b
+}
+
+func (b SelectBuilder) RightJoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
+	b.data = b.data.RightJoinSub(sub.data, alias, first, operator, second)
+	return b
+}
+
 func (b SelectBuilder) Where(pred Predicate) SelectBuilder {
 	b.data = b.data.Where(pred)
 	return b

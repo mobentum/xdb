@@ -15,6 +15,7 @@ type suffixClause struct {
 type joinClause struct {
 	joinType string // "JOIN" or "LEFT JOIN"
 	expr     string
+	args     []any
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -113,6 +114,28 @@ func (d selectData) RightJoinOn(table, first, operator, second string) selectDat
 func (d selectData) CrossJoin(table string) selectData {
 	d.joins = append(d.joins, joinClause{joinType: "CROSS JOIN", expr: table})
 	return d
+}
+
+func (d selectData) JoinSub(sub selectData, alias, first, operator, second string) selectData {
+	sql, args, _ := sub.ToSQL(questionPlaceholder)
+	expr := "(" + sql + ") AS " + alias
+	if first != "" {
+		expr += " ON " + first + " " + operator + " " + second
+	}
+	d.joins = append(d.joins, joinClause{joinType: "JOIN", expr: expr, args: args})
+	return d
+}
+
+func (d selectData) LeftJoinSub(sub selectData, alias, first, operator, second string) selectData {
+	j := d.JoinSub(sub, alias, first, operator, second)
+	j.joins[len(j.joins)-1].joinType = "LEFT JOIN"
+	return j
+}
+
+func (d selectData) RightJoinSub(sub selectData, alias, first, operator, second string) selectData {
+	j := d.JoinSub(sub, alias, first, operator, second)
+	j.joins[len(j.joins)-1].joinType = "RIGHT JOIN"
+	return j
 }
 
 func (d selectData) Where(pred Predicate) selectData {
@@ -278,6 +301,7 @@ func (d selectData) renderCore(pf placeholderFormat) (string, []any, error) {
 		buf.WriteString(j.joinType)
 		buf.WriteString(" ")
 		buf.WriteString(j.expr)
+		args = append(args, j.args...)
 	}
 
 	if len(d.wherePreds) > 0 {
