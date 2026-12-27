@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -422,4 +423,178 @@ func (b SelectBuilder) Find[T any](ctx context.Context, id any) (T, error) {
 // FindBy returns the row whose column equals value.
 func (b SelectBuilder) FindBy[T any](ctx context.Context, column string, value any) (T, error) {
 	return FindBy[T](ctx, b, column, value)
+}
+
+// ── Lock strengths ──────────────────────────────────────
+
+const (
+	LockUpdate      = "UPDATE"
+	LockNoKeyUpdate = "NO KEY UPDATE"
+	LockShare       = "SHARE"
+	LockKeyShare    = "KEY SHARE"
+)
+
+// ── Lock wait options ───────────────────────────────────
+
+const (
+	LockNoWait     = "NOWAIT"
+	LockSkipLocked = "SKIP LOCKED"
+)
+
+// LockBuilder builds a FOR UPDATE / FOR SHARE clause.
+// Create one with ForUpdate(), ForNoKeyUpdate(), ForShare(), or forKeyShare(),
+// then optionally chain .SkipLocked(), .NoWait(), or .Of(tables...).
+//
+// Usage:
+//
+//	db.Select("*").From("orders").Lock(ForUpdate().SkipLocked()).All(ctx, &results)
+type LockBuilder struct {
+	strength string
+	wait     string
+	tables   []string
+}
+
+func ForUpdate() LockBuilder      { return LockBuilder{strength: LockUpdate} }
+func ForNoKeyUpdate() LockBuilder { return LockBuilder{strength: LockNoKeyUpdate} }
+func ForShare() LockBuilder       { return LockBuilder{strength: LockShare} }
+func forKeyShare() LockBuilder    { return LockBuilder{strength: LockKeyShare} }
+
+func (lb LockBuilder) SkipLocked() LockBuilder { lb.wait = LockSkipLocked; return lb }
+func (lb LockBuilder) NoWait() LockBuilder     { lb.wait = LockNoWait; return lb }
+
+// Of restricts the row lock to specific tables.
+func (lb LockBuilder) Of(tables ...string) LockBuilder {
+	lb.tables = tables
+	return lb
+}
+
+func (lb LockBuilder) String() string {
+	s := "FOR " + lb.strength
+	if len(lb.tables) > 0 {
+		s += " OF " + formatIdentList(lb.tables)
+	}
+	if lb.wait != "" {
+		s += " " + lb.wait
+	}
+	return s
+}
+
+func formatIdentList(idents []string) string {
+	if len(idents) == 0 {
+		return ""
+	}
+	s := idents[0]
+	for _, id := range idents[1:] {
+		s += ", " + id
+	}
+	return s
+}
+
+// Lock applies a locking clause (FOR UPDATE / FOR SHARE etc.) to the query.
+//
+//	results := []Order{}
+//	err := db.Select("*").From("orders").Lock(ForUpdate().SkipLocked()).All(ctx, &results)
+func (b SelectBuilder) Lock(lb LockBuilder) SelectBuilder {
+	return b.Suffix(lb.String())
+}
+
+// Ensure LockBuilder is usable in fmt.Stringer contexts.
+var _ fmt.Stringer = LockBuilder{}
+
+// CTE represents a single Common Table Expression (WITH clause).
+type CTE struct {
+	name string
+	sql  string
+	args []any
+}
+
+// CTEBuilder accumulates CTEs before being attached to a SelectBuilder.
+// It maintains immutability by returning a new CTEBuilder on each operation.
+type CTEBuilder struct {
+	ec   execContext
+	ctes []CTE
+}
+
+// WithCTE adds a CTE with a raw SQL definition.
+func (b CTEBuilder) WithCTE(name, sql string, args ...any) CTEBuilder {
+	ctes := make([]CTE, len(b.ctes)+1)
+	copy(ctes, b.ctes)
+	ctes[len(b.ctes)] = CTE{name: name, sql: sql, args: args}
+	return CTEBuilder{ec: b.ec, ctes: ctes}
+}
+
+// WithSelectCTE adds a CTE built from a SelectBuilder.
+func (b CTEBuilder) WithSelectCTE(name string, sb SelectBuilder) CTEBuilder {
+	sql, args, err := sb.ToSQL()
+	if err != nil {
+		return b
+	}
+	return b.WithCTE(name, sql, args...)
+}
+
+// Select begins a SELECT query with the accumulated CTEs.
+func (b CTEBuilder) Select(cols ...string) SelectBuilder {
+	return SelectBuilder{
+		ec:   b.ec,
+		ctes: b.ctes,
+		data: selectData{columns: cols},
+	}
+}
+
+// ─────────────────────────────────────────────────────────────
+
+// NewCTEBuilder creates a fresh CTEBuilder to start defining CTEs.
+func NewCTEBuilder() CTEBuilder {
+	return CTEBuilder{}
+}
+
+// ─────────────────────────────────────────────────────────────
+// SelectBuilder CTE integration
+// ─────────────────────────────────────────────────────────────
+
+// buildWithClause constructs the WITH clause prefix from accumulated CTEs.
+func buildWithClause(ctes []CTE) (string, []any) {
+	if len(ctes) == 0 {
+		return "", []any{}
+	}
+
+	var buf strings.Builder
+	var allArgs []any
+
+	buf.WriteString("WITH ")
+	for i, cte := range ctes {
+		if i > 0 {
+			buf.WriteString(", ")
+		}
+		buf.WriteString(cte.name)
+		buf.WriteString(" AS (")
+		buf.WriteString(cte.sql)
+		buf.WriteString(")")
+		allArgs = append(allArgs, cte.args...)
+	}
+	buf.WriteString(" ")
+
+	return buf.String(), allArgs
+}
+
+// prependWithClause prepends the WITH clause to the main SQL query.
+func prependWithClause(withClause string, withArgs []any, mainSQL string, mainArgs []any) (string, []any) {
+	if withClause == "" {
+		return mainSQL, mainArgs
+	}
+
+	allArgs := make([]any, 0, len(withArgs)+len(mainArgs))
+	allArgs = append(allArgs, withArgs...)
+	allArgs = append(allArgs, mainArgs...)
+
+	return withClause + mainSQL, allArgs
+}
+
+func compileSubSelect(b SelectBuilder) (string, []any) {
+	mainSQL, mainArgs, _ := b.data.ToSQL(questionPlaceholder)
+	if len(b.ctes) == 0 {
+		return mainSQL, mainArgs
+	}
+	withClause, withArgs := buildWithClause(b.ctes)
+	return prependWithClause(withClause, withArgs, mainSQL, mainArgs)
 }
