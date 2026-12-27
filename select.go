@@ -384,3 +384,42 @@ func (b SelectBuilder) Each(ctx context.Context, fn func(*sqlx.Rows) error) erro
 	}
 	return rows.Err()
 }
+
+// Get executes the query and scans every row as T.
+func (b SelectBuilder) Get[T any](ctx context.Context) ([]T, error) {
+	var rows []T
+	if err := b.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// First executes the query with LIMIT 1 and returns the first row as T.
+func (b SelectBuilder) First[T any](ctx context.Context) (T, error) {
+	return First[T](ctx, b)
+}
+
+// Sole executes the query with LIMIT 2 and returns the single row as T.
+func (b SelectBuilder) Sole[T any](ctx context.Context) (T, error) {
+	return Sole[T](ctx, b)
+}
+
+// Value executes the query selecting column and returns the first value as T.
+func (b SelectBuilder) Value[T any](ctx context.Context, column string) (T, error) {
+	return Value[T](ctx, b, column)
+}
+
+// Pluck executes the query selecting column and returns every value as T.
+func (b SelectBuilder) Pluck[T any](ctx context.Context, column string) ([]T, error) {
+	return Pluck[T](ctx, b, column)
+}
+
+// Find returns the row whose id column equals id.
+func (b SelectBuilder) Find[T any](ctx context.Context, id any) (T, error) {
+	return Find[T](ctx, b, id)
+}
+
+// FindBy returns the row whose column equals value.
+func (b SelectBuilder) FindBy[T any](ctx context.Context, column string, value any) (T, error) {
+	return FindBy[T](ctx, b, column, value)
+}

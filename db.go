@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/jmoiron/sqlx/reflectx"
@@ -17,6 +20,8 @@ import (
 type DBConfig struct {
 	Driver           string // "postgres" (default), "mysql", "sqlite3"
 	DSN              string
+	WriteDSN         string   // optional writer DSN; overrides DSN for writes/transactions/schema
+	ReadDSNs         []string // optional read replica DSNs for SELECT/read helpers
 	MaxOpenConns     int
 	MaxIdleConns     int
 	ConnMaxLifetime  time.Duration
@@ -32,6 +37,7 @@ type queryExecutor interface {
 	SelectContext(ctx context.Context, dest any, query string, args ...any) error
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryxContext(ctx context.Context, query string, args ...any) (*sqlx.Rows, error)
+	PrepareContext(ctx context.Context, query string) (*sql.Stmt, error)
 }
 
 // execContext carries the execution dependencies shared by all builders.
@@ -43,6 +49,7 @@ type execContext struct {
 	driverName string // "postgres", "mysql", "sqlite3"
 	dialect    Dialect
 	snakeCase  bool
+	encrypter  Encrypter
 	logfn      func(ctx context.Context, op, query string, args []any)
 	errfn      func(op string, err error, query string, args []any) error
 }
@@ -92,6 +99,9 @@ func (ec execContext) render(sql string, args []any) (string, []any) {
 		// SQLite's LIKE is case-insensitive for ASCII by default and has no
 		// ILIKE keyword, so the predicate's ILIKE maps to a plain LIKE.
 		sql, args = rewriteILike(sql, args, false)
+	}
+	if strings.Contains(sql, "xdb_json_text(") {
+		sql = rewriteJSONText(sql, ec.driverName)
 	}
 	return ec.placeholder()(sql), args
 }
@@ -185,14 +195,19 @@ func isIdentChar(c byte) bool {
 // DB is the unified entry point: it wraps sqlx for execution and
 // exposes builder methods for constructing queries.
 type DB struct {
-	db         *sqlx.DB
-	dialect    Dialect
-	pf         placeholderFormat
-	logger     *slog.Logger
-	logQueries bool
-	snakeCase  bool
-	dsn        string   // stored for migration support
-	txOverride *sqlx.Tx // when set, queries use this tx instead of the pool
+	db          *sqlx.DB
+	readers     []*sqlx.DB
+	dialect     Dialect
+	pf          placeholderFormat
+	logger      *slog.Logger
+	logQueries  bool
+	snakeCase   bool
+	encrypter   Encrypter
+	tracer      trace.Tracer
+	observers   []TransactionObserver
+	dsn         string   // stored for migration support
+	txOverride  *sqlx.Tx // when set, queries use this tx instead of the pool
+	forceWriter bool
 }
 
 func snakeMapper() *reflectx.Mapper {
@@ -224,40 +239,54 @@ func (d *DB) WithTx(tx *sqlx.Tx) *DB {
 	return &cp
 }
 
-func (d *DB) ec() execContext {
-	ext := queryExecutor(d.db)
-	if d.txOverride != nil {
-		ext = d.txOverride
+func (d *DB) ecFor(ext queryExecutor) execContext {
+	var wrapped queryExecutor = encryptingExecutor{inner: ext, encrypter: d.encrypter}
+	if d.tracer != nil {
+		wrapped = tracingExecutor{inner: wrapped, tracer: d.tracer, system: dbSystem(d.dialect.DriverName())}
 	}
 	return execContext{
-		ext:        ext,
+		ext:        wrapped,
 		pf:         d.pf,
 		driverName: d.dialect.DriverName(),
 		dialect:    d.dialect,
 		snakeCase:  d.snakeCase,
+		encrypter:  d.encrypter,
 		logfn:      d.logQuery,
 		errfn:      d.wrapErr,
 	}
 }
 
-// New connects to the database specified by cfg and returns a ready *DB.
-// The caller is expected to import the appropriate database driver
-// (e.g. _ "github.com/lib/pq", _ "github.com/go-sql-driver/mysql", _ "github.com/mattn/go-sqlite3").
-func New(cfg DBConfig) (*DB, error) {
-	driver := cfg.Driver
-	if driver == "" {
-		driver = "postgres"
+func (d *DB) ec() execContext {
+	if d.txOverride != nil {
+		return d.ecFor(d.txOverride)
 	}
-	dialect := resolveDialect(driver)
+	return d.ecFor(d.db)
+}
 
-	db, err := sqlx.Connect(driver, cfg.DSN)
+func (d *DB) readEc() execContext {
+	if d.txOverride != nil || d.forceWriter || len(d.readers) == 0 {
+		return d.ec()
+	}
+	return d.ecFor(d.readers[rand.IntN(len(d.readers))])
+}
+
+// Writer returns a copy of DB that sends every query, including SELECT/raw reads,
+// to the writer pool. Use it when reading your own writes after a write outside a
+// transaction (sticky reads).
+func (d *DB) Writer() *DB {
+	cp := *d
+	cp.forceWriter = true
+	return &cp
+}
+
+func openPool(driver, dsn string, cfg DBConfig) (*sqlx.DB, error) {
+	db, err := sqlx.Connect(driver, dsn)
 	if err != nil {
-		return nil, fmt.Errorf("xdb.New: %w", err)
+		return nil, err
 	}
 	if cfg.SnakeCaseColumns {
 		db.Mapper = snakeMapper()
 	}
-
 	if cfg.MaxOpenConns > 0 {
 		db.SetMaxOpenConns(cfg.MaxOpenConns)
 	}
@@ -270,6 +299,45 @@ func New(cfg DBConfig) (*DB, error) {
 	if cfg.ConnMaxIdleTime > 0 {
 		db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
 	}
+	return db, nil
+}
+
+// New connects to the database specified by cfg and returns a ready *DB.
+// WriteDSN overrides DSN for writes, transactions, schema work, and migrations;
+// ReadDSNs open read replicas selected randomly for SELECT/read helpers outside
+// a transaction. The caller must import the appropriate database driver
+// (e.g. _ "github.com/lib/pq", _ "github.com/go-sql-driver/mysql", _ "github.com/mattn/go-sqlite3").
+func New(cfg DBConfig) (*DB, error) {
+	driver := cfg.Driver
+	if driver == "" {
+		driver = "postgres"
+	}
+	sqlDriver := driver
+	if driver == "mariadb" {
+		sqlDriver = "mysql"
+	}
+	dialect := resolveDialect(driver)
+	writerDSN := cfg.DSN
+	if cfg.WriteDSN != "" {
+		writerDSN = cfg.WriteDSN
+	}
+
+	db, err := openPool(sqlDriver, writerDSN, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("xdb.New: %w", err)
+	}
+	readers := make([]*sqlx.DB, 0, len(cfg.ReadDSNs))
+	for _, dsn := range cfg.ReadDSNs {
+		reader, err := openPool(sqlDriver, dsn, cfg)
+		if err != nil {
+			_ = db.Close()
+			for _, r := range readers {
+				_ = r.Close()
+			}
+			return nil, fmt.Errorf("xdb.New reader: %w", err)
+		}
+		readers = append(readers, reader)
+	}
 
 	logger := cfg.Logger
 	if logger == nil {
@@ -278,12 +346,13 @@ func New(cfg DBConfig) (*DB, error) {
 
 	return &DB{
 		db:         db,
+		readers:    readers,
 		dialect:    dialect,
 		pf:         dialect.Placeholder(),
 		logger:     logger,
 		logQueries: cfg.LogQueries,
 		snakeCase:  cfg.SnakeCaseColumns,
-		dsn:        cfg.DSN,
+		dsn:        writerDSN,
 	}, nil
 }
 
@@ -300,6 +369,41 @@ func WrapWithDialect(db *sqlx.DB, d Dialect) *DB {
 	}
 }
 
+// WrapReplicas creates a *DB from existing writer and reader pools.
+func WrapReplicas(writer *sqlx.DB, readers []*sqlx.DB, d Dialect) *DB {
+	return &DB{
+		db:      writer,
+		readers: append([]*sqlx.DB(nil), readers...),
+		dialect: d,
+		pf:      d.Placeholder(),
+		logger:  slog.Default(),
+	}
+}
+
+// WithTransactionObserver returns a copy of DB that reports transaction events
+// to fn for every transaction and nested savepoint.
+func (d *DB) WithTransactionObserver(fn TransactionObserver) *DB {
+	cp := *d
+	cp.observers = append(append([]TransactionObserver(nil), d.observers...), fn)
+	return &cp
+}
+
+// WithTracer returns a copy of DB that creates OpenTelemetry client spans for
+// queries with db.system.name, db.operation.name, and db.query.text attributes.
+func (d *DB) WithTracer(tracer trace.Tracer) *DB {
+	cp := *d
+	cp.tracer = tracer
+	return &cp
+}
+
+// WithEncrypter returns a copy of DB that encrypts Encrypted[...] arguments and
+// decrypts Encrypted[...] destination fields using encrypter.
+func (d *DB) WithEncrypter(encrypter Encrypter) *DB {
+	cp := *d
+	cp.encrypter = encrypter
+	return &cp
+}
+
 // WithSnakeCase returns a copy of DB that falls back to snake_case column names
 // for exported struct fields without a db tag, including sqlx scanning.
 func (d *DB) WithSnakeCase(enabled bool) *DB {
@@ -308,14 +412,47 @@ func (d *DB) WithSnakeCase(enabled bool) *DB {
 	if d.db != nil {
 		cp.db = sqlxWithMapper(d.db, enabled)
 	}
+	cp.readers = make([]*sqlx.DB, len(d.readers))
+	for i, r := range d.readers {
+		cp.readers[i] = sqlxWithMapper(r, enabled)
+	}
 	return &cp
 }
 
-// Close closes the underlying connection pool.
-func (d *DB) Close() error { return d.db.Close() }
+// Close closes the writer pool and all reader pools.
+func (d *DB) Close() error {
+	var first error
+	if d.db != nil {
+		if err := d.db.Close(); err != nil {
+			first = err
+		}
+	}
+	for _, r := range d.readers {
+		if r != nil {
+			if err := r.Close(); err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
 
-// Ping verifies the connection is alive.
-func (d *DB) Ping(ctx context.Context) error { return d.db.PingContext(ctx) }
+// Ping verifies the writer and all reader connections are alive.
+func (d *DB) Ping(ctx context.Context) error {
+	if d.db != nil {
+		if err := d.db.PingContext(ctx); err != nil {
+			return err
+		}
+	}
+	for _, r := range d.readers {
+		if r != nil {
+			if err := r.PingContext(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // Underlying returns the raw *sqlx.DB for escape-hatch use (e.g. named queries).
 func (d *DB) Underlying() *sqlx.DB { return d.db }
@@ -340,15 +477,16 @@ func (d *DB) wrapErr(op string, err error, query string, args []any) error {
 
 // ── Builder entry points ─────────────────────────────────────
 
-// Select starts a SELECT builder.
+// Select starts a SELECT builder, routed to a read replica when configured and
+// not inside a transaction.
 func (d *DB) Select(cols ...string) SelectBuilder {
-	return SelectBuilder{ec: d.ec(), data: selectData{columns: cols}}
+	return SelectBuilder{ec: d.readEc(), data: selectData{columns: cols}}
 }
 
 // CTE starts a CTE builder to define Common Table Expressions.
 // Chain WithCTE calls to add CTEs, then call Select to begin the query.
 func (d *DB) CTE() CTEBuilder {
-	return CTEBuilder{ec: d.ec(), ctes: []CTE{}}
+	return CTEBuilder{ec: d.readEc(), ctes: []CTE{}}
 }
 
 // Insert starts an INSERT builder for the given table.
@@ -391,6 +529,13 @@ func (d *DB) TxRetry(ctx context.Context, attempts int, fn func(*TxDB) error) er
 // UpdateOrInsert updates the row matching attributes with values, or inserts the
 // merged attributes and values when no row matches. It checks existence first, so
 // concurrent callers can race; use OnConflictDoUpdate for atomic upserts.
+// Truncate removes every row from table and resets auto-increment sequences
+// where supported: RESTART IDENTITY on PostgreSQL, TRUNCATE on MySQL, and
+// DELETE plus sqlite_sequence cleanup on SQLite.
+func (d *DB) Truncate(ctx context.Context, table string) error {
+	return truncate(ctx, d.ec(), table)
+}
+
 func (d *DB) UpdateOrInsert(ctx context.Context, table string, attributes, values map[string]any) error {
 	return updateOrInsert(ctx, d.ec(), table, attributes, values)
 }
@@ -403,36 +548,71 @@ func (d *DB) UpdateOrInsert(ctx context.Context, table string, attributes, value
 // If fn returns an error the transaction is rolled back.
 // If fn panics the transaction is rolled back and the panic is re-raised.
 func (d *DB) Tx(ctx context.Context, fn func(*TxDB) error) error {
+	start := time.Now()
+	notify := func(kind TransactionEventKind, err error) {
+		for _, o := range d.observers {
+			if o != nil {
+				o(TransactionEvent{Kind: kind, Depth: 1, Err: err, Duration: time.Since(start)})
+			}
+		}
+	}
+	notify(TransactionBegin, nil)
 	tx, err := d.db.BeginTxx(ctx, nil)
 	if err != nil {
+		notify(TransactionRollback, err)
 		return fmt.Errorf("begin tx: %w", err)
 	}
+	tdb := &TxDB{tx: tx, ec: d.ecFor(tx), depth: 1, observers: d.observers, ctx: ctx}
 	defer func() {
 		if p := recover(); p != nil {
 			_ = tx.Rollback()
+			notify(TransactionRollback, fmt.Errorf("panic: %v", p))
 			panic(p)
 		}
 	}()
-	tdb := &TxDB{tx: tx, ec: d.ec()}
 	if err := fn(tdb); err != nil {
+		notify(TransactionRollback, err)
 		if rbErr := tx.Rollback(); rbErr != nil {
 			return fmt.Errorf("rollback (%v) after: %w", rbErr, err)
 		}
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		notify(TransactionRollback, err)
+		return err
+	}
+	notify(TransactionCommit, nil)
+	d.runAfterCommit(ctx, tdb.afterCommit)
+	return nil
+}
+
+func (d *DB) runAfterCommit(ctx context.Context, fns []func(context.Context) error) {
+	for _, fn := range fns {
+		if fn == nil {
+			continue
+		}
+		if err := fn(ctx); err != nil {
+			logger := d.logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.ErrorContext(ctx, "xdb: after-commit callback failed", slog.Any("error", err))
+		}
+	}
 }
 
 // ── Raw escape hatches ───────────────────────────────────────
 
 // RawOne executes rawSQL with args and scans a single row into dest.
+// RawOne and RawAll run on a read replica when configured; use Writer() for
+// raw statements that must run on the writer.
 func (d *DB) RawOne(ctx context.Context, dest any, rawSQL string, args ...any) error {
-	return rawOne(ctx, d.ec(), dest, rawSQL, args...)
+	return rawOne(ctx, d.readEc(), dest, rawSQL, args...)
 }
 
 // RawAll executes rawSQL with args and scans all rows into dest.
 func (d *DB) RawAll(ctx context.Context, dest any, rawSQL string, args ...any) error {
-	return rawAll(ctx, d.ec(), dest, rawSQL, args...)
+	return rawAll(ctx, d.readEc(), dest, rawSQL, args...)
 }
 
 // RawExec executes rawSQL and returns the number of rows affected.

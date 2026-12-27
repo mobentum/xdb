@@ -116,3 +116,37 @@ jobs:
           XDB_TEST_DRIVER=mysql
           XDB_TEST_DSN="xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true&multiStatements=true"
           go test ./tests/ -count=1 -tags=realdb -v
+
+  realdb-mariadb:
+    runs-on: ubuntu-latest
+
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_DATABASE: xdb_test
+          MARIADB_USER: xdb
+          MARIADB_PASSWORD: xdb
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - "3306:3306"
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=3s
+          --health-timeout=2s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Realdb tests (mariadb)
+        run: >-
+          XDB_TEST_DRIVER=mariadb
+          XDB_TEST_DSN="xdb:xdb@tcp(127.0.0.1:3306)/xdb_test?parseTime=true&multiStatements=true"
+          go test ./tests/ -count=1 -tags=realdb -v

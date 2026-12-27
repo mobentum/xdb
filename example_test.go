@@ -1578,7 +1578,8 @@ func Example_go_migrations() {
 }
 applied, err := m.Migrate(ctx)
 rolledBack, err := m.Rollback(ctx)
-names, err := m.Applied(ctx)`)
+names, err := m.Applied(ctx)
+applied, err = m.Fresh(ctx)`)
 	// Output:
 	// m := xdb.Migrator{
 	//     DB: db,
@@ -1590,4 +1591,468 @@ names, err := m.Applied(ctx)`)
 	// applied, err := m.Migrate(ctx)
 	// rolledBack, err := m.Rollback(ctx)
 	// names, err := m.Applied(ctx)
+	// applied, err = m.Fresh(ctx)
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 26: Returning scans and Truncate
+// ─────────────────────────────────────────────────────────────
+
+// Example_returning_all shows scanning RETURNING results from INSERT, UPDATE,
+// and DELETE with One (first row) and All (every returned row).
+func Example_returning_all() {
+	fmt.Println(`inserted, err := db.Insert("users").Columns("id", "name").
+    Values("u1", "Alice").Values("u2", "Bob").
+    Returning("id").All(ctx, &ids)
+
+updated, err := db.Update("users").Set("name", "Bob").Where(xdb.Cond.Eq("id", "u2")).
+    Returning("id").All(ctx, &ids)
+
+id, err := db.Delete("sessions").Where(xdb.Cond.Lt("expires_at", now)).
+    Returning("id").One(ctx, &id)
+deleted, err := db.Delete("sessions").Where(xdb.Cond.Eq("user_id", uid)).
+    Returning("id").All(ctx, &ids)`)
+	// Output:
+	// inserted, err := db.Insert("users").Columns("id", "name").
+	//     Values("u1", "Alice").Values("u2", "Bob").
+	//     Returning("id").All(ctx, &ids)
+	//
+	// updated, err := db.Update("users").Set("name", "Bob").Where(xdb.Cond.Eq("id", "u2")).
+	//     Returning("id").All(ctx, &ids)
+	//
+	// id, err := db.Delete("sessions").Where(xdb.Cond.Lt("expires_at", now)).
+	//     Returning("id").One(ctx, &id)
+	// deleted, err := db.Delete("sessions").Where(xdb.Cond.Eq("user_id", uid)).
+	//     Returning("id").All(ctx, &ids)
+}
+
+// Example_truncate shows deleting every row and resetting identity state.
+// PostgreSQL uses TRUNCATE ... RESTART IDENTITY, MySQL uses TRUNCATE, and
+// SQLite uses DELETE plus sqlite_sequence cleanup.
+func Example_truncate() {
+	fmt.Println(`err := db.Truncate(ctx, "sessions")
+err = tx.Truncate(ctx, "sessions")`)
+	// Output:
+	// err := db.Truncate(ctx, "sessions")
+	// err = tx.Truncate(ctx, "sessions")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 27: Schema builder
+// ─────────────────────────────────────────────────────────────
+
+// Example_schema_create shows creating a table with Blueprint columns,
+// modifiers, and indexes. Schema.Create runs on PostgreSQL, MySQL, and SQLite.
+func Example_schema_create() {
+	fmt.Println(`err := db.Schema().Create(ctx, "users", func(t *xdb.Blueprint) {
+    t.ID()
+    t.String("email").Unique()
+    t.String("name")
+    t.Boolean("active").Default(true)
+    t.Integer("score").Default(0)
+    t.Timestamps()
+    t.Index("score")
+})`)
+	// Output:
+	// err := db.Schema().Create(ctx, "users", func(t *xdb.Blueprint) {
+	//     t.ID()
+	//     t.String("email").Unique()
+	//     t.String("name")
+	//     t.Boolean("active").Default(true)
+	//     t.Integer("score").Default(0)
+	//     t.Timestamps()
+	//     t.Index("score")
+	// })
+}
+
+// Example_schema_inspect shows schema inspection and DDL helpers.
+func Example_schema_inspect() {
+	fmt.Println(`schema := db.Schema()
+exists, err := schema.HasTable(ctx, "users")
+hasEmail, err := schema.HasColumns(ctx, "users", "id", "email")
+err = schema.Rename(ctx, "users", "accounts")
+err = schema.DropIfExists(ctx, "accounts")`)
+	// Output:
+	// schema := db.Schema()
+	// exists, err := schema.HasTable(ctx, "users")
+	// hasEmail, err := schema.HasColumns(ctx, "users", "id", "email")
+	// err = schema.Rename(ctx, "users", "accounts")
+	// err = schema.DropIfExists(ctx, "accounts")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 28: Simple and cursor pagination
+// ─────────────────────────────────────────────────────────────
+
+// Example_simple_paginate shows LIMIT/OFFSET pagination without a COUNT query.
+// HasMore is detected by fetching size+1 rows.
+func Example_simple_paginate() {
+	fmt.Println(`result, err := xdb.SimplePaginate[Post](ctx,
+    db.Select("id", "title").From("posts").OrderBy("id", xdb.ASC),
+    xdb.Page{Number: 1, Size: 20},
+)
+// result.Items, result.Page, result.PageSize, result.HasMore`)
+	// Output:
+	// result, err := xdb.SimplePaginate[Post](ctx,
+	//     db.Select("id", "title").From("posts").OrderBy("id", xdb.ASC),
+	//     xdb.Page{Number: 1, Size: 20},
+	// )
+	// // result.Items, result.Page, result.PageSize, result.HasMore
+}
+
+// Example_cursor_paginate shows keyset pagination by one ordered column.
+// Pass the empty cursor for the first page, then result.NextCursor until
+// result.HasMore is false.
+func Example_cursor_paginate() {
+	fmt.Println(`var cursor string
+for {
+    page, err := xdb.CursorPaginate[Post](ctx,
+        db.Select("id", "title").From("posts"),
+        xdb.CursorOrder{Column: "id", Dir: xdb.ASC},
+        20, cursor,
+    )
+    if err != nil { return err }
+    for _, post := range page.Items {
+        // process post
+    }
+    if !page.HasMore {
+        break
+    }
+    cursor = page.NextCursor
+}`)
+	// Output:
+	// var cursor string
+	// for {
+	//     page, err := xdb.CursorPaginate[Post](ctx,
+	//         db.Select("id", "title").From("posts"),
+	//         xdb.CursorOrder{Column: "id", Dir: xdb.ASC},
+	//         20, cursor,
+	//     )
+	//     if err != nil { return err }
+	//     for _, post := range page.Items {
+	//         // process post
+	//     }
+	//     if !page.HasMore {
+	//         break
+	//     }
+	//     cursor = page.NextCursor
+	// }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 29: Schema alter, introspection, and dump/load
+// ─────────────────────────────────────────────────────────────
+
+// Example_schema_alter shows adding/renaming/dropping columns and managing indexes.
+func Example_schema_alter() {
+	fmt.Println(`err := db.Schema().Alter(ctx, "users", func(t *xdb.Blueprint) {
+    t.String("nickname").Nullable()
+    t.RenameColumn("name", "full_name")
+    t.DropColumn("nickname")
+    t.Index("full_name")
+    t.DropIndex("users_email_index")
+})`)
+	// Output:
+	// err := db.Schema().Alter(ctx, "users", func(t *xdb.Blueprint) {
+	//     t.String("nickname").Nullable()
+	//     t.RenameColumn("name", "full_name")
+	//     t.DropColumn("nickname")
+	//     t.Index("full_name")
+	//     t.DropIndex("users_email_index")
+	// })
+}
+
+// Example_schema_introspection_dump shows listing schema objects and dumping/loading SQL.
+func Example_schema_introspection_dump() {
+	fmt.Println(`schema := db.Schema()
+tables, err := schema.Tables(ctx)
+views, err := schema.Views(ctx)
+cols, err := schema.Columns(ctx, "users")
+indexes, err := schema.Indexes(ctx, "users")
+fks, err := schema.ForeignKeys(ctx, "users")
+hasIndex, err := schema.HasIndex(ctx, "users", "email")
+hasUnique, err := schema.HasUnique(ctx, "users", "email")
+err = db.DumpSchema(ctx, "schema.sql", true)
+err = db.LoadSchema(ctx, "schema.sql")`)
+	// Output:
+	// schema := db.Schema()
+	// tables, err := schema.Tables(ctx)
+	// views, err := schema.Views(ctx)
+	// cols, err := schema.Columns(ctx, "users")
+	// indexes, err := schema.Indexes(ctx, "users")
+	// fks, err := schema.ForeignKeys(ctx, "users")
+	// hasIndex, err := schema.HasIndex(ctx, "users", "email")
+	// hasUnique, err := schema.HasUnique(ctx, "users", "email")
+	// err = db.DumpSchema(ctx, "schema.sql", true)
+	// err = db.LoadSchema(ctx, "schema.sql")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 30: JSON path queries
+// ─────────────────────────────────────────────────────────────
+
+// Example_cond_json_path shows JSON path predicates rewritten per dialect.
+func Example_cond_json_path() {
+	db := exampleDB()
+	sql, args, _ := db.Select("*").From("users").
+		Where(xdb.Cond.JsonPath("data", "user.name").Eq("Alice")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+
+	mysqlDB := xdb.WrapWithDialect(&sqlx.DB{}, xdb.MySQL())
+	sql, args, _ = mysqlDB.Select("*").From("users").
+		Where(xdb.Cond.JsonPath("data", "items[0].name").Like("go%")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM users WHERE (data #>> '{user,name}') = $1
+	// [Alice]
+	// SELECT * FROM users WHERE JSON_UNQUOTE(JSON_EXTRACT(data, '$.items[0].name')) LIKE ?
+	// [go%]
+}
+
+// Example_json_text_select shows JSONText used as a selected column expression.
+func Example_json_text_select() {
+	sqliteDB := xdb.WrapWithDialect(&sqlx.DB{}, xdb.SQLite())
+	sql, args, _ := sqliteDB.Select(xdb.JSONText("data", "user.name") + " AS name").
+		From("users").
+		Where(xdb.Cond.JsonPath("data", "user.name").IsNotNull()).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT json_extract(data, '$.user.name') AS name FROM users WHERE json_extract(data, '$.user.name') IS NOT NULL
+	// []
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 31: Read replicas
+// ─────────────────────────────────────────────────────────────
+
+// Example_read_replicas shows routing reads to replicas and writes to the writer.
+func Example_read_replicas() {
+	fmt.Println(`db, err := xdb.New(xdb.DBConfig{
+    Driver:   "postgres",
+    DSN:      "postgres://app@primary:5432/app?sslmode=disable",
+    ReadDSNs: []string{
+        "postgres://app@replica-1:5432/app?sslmode=disable",
+        "postgres://app@replica-2:5432/app?sslmode=disable",
+    },
+})
+// SELECT/read helpers use a randomly chosen replica outside transactions;
+// INSERT/UPDATE/DELETE, transactions, schema work, and migrations use the writer.
+// Use Writer() for read-your-own-writes (sticky reads):
+users, err := db.Writer().Select("id", "name").From("users").All(ctx, &users)`)
+	// Output:
+	// db, err := xdb.New(xdb.DBConfig{
+	//     Driver:   "postgres",
+	//     DSN:      "postgres://app@primary:5432/app?sslmode=disable",
+	//     ReadDSNs: []string{
+	//         "postgres://app@replica-1:5432/app?sslmode=disable",
+	//         "postgres://app@replica-2:5432/app?sslmode=disable",
+	//     },
+	// })
+	// // SELECT/read helpers use a randomly chosen replica outside transactions;
+	// // INSERT/UPDATE/DELETE, transactions, schema work, and migrations use the writer.
+	// // Use Writer() for read-your-own-writes (sticky reads):
+	// users, err := db.Writer().Select("id", "name").From("users").All(ctx, &users)
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 32: Encryption, full-text search, and vectors
+// ─────────────────────────────────────────────────────────────
+
+// Example_encryption shows encrypted columns with WithEncrypter and Encrypted[T].
+func Example_encryption() {
+	fmt.Println(`enc, err := xdb.NewAESEncrypter(key)
+db, err = db.WithEncrypter(enc)
+
+_, err = db.Insert("vaults").Columns("secret").
+    Values(xdb.Encrypted[string]{Value: "ghp_secret"}).
+    Exec(ctx)
+
+type Vault struct {
+    Secret xdb.Encrypted[string]
+    Codes  *xdb.Encrypted[[]string]
+}
+var v Vault
+err = db.Select().From("vaults").One(ctx, &v)`)
+	// Output:
+	// enc, err := xdb.NewAESEncrypter(key)
+	// db, err = db.WithEncrypter(enc)
+	//
+	// _, err = db.Insert("vaults").Columns("secret").
+	//     Values(xdb.Encrypted[string]{Value: "ghp_secret"}).
+	//     Exec(ctx)
+	//
+	// type Vault struct {
+	//     Secret xdb.Encrypted[string]
+	//     Codes  *xdb.Encrypted[[]string]
+	// }
+	// var v Vault
+	// err = db.Select().From("vaults").One(ctx, &v)
+}
+
+// Example_full_text shows full-text search on PostgreSQL and MySQL.
+func Example_full_text() {
+	search := xdb.FullText{Columns: []string{"title", "body"}, Terms: "golang"}
+	db := exampleDB()
+	sql, args, _ := db.Select("*").From("articles").WhereFullText(search).ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+
+	mysqlDB := xdb.WrapWithDialect(&sqlx.DB{}, xdb.MySQL())
+	sql, args, _ = mysqlDB.Select("*").From("articles").
+		WhereFullText(xdb.FullText{Columns: []string{"title", "body"}, Terms: "+go*", Mode: xdb.Boolean}).
+		OrderByRelevance(xdb.FullText{Columns: []string{"title", "body"}, Terms: "+go*", Mode: xdb.Boolean}).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM articles WHERE (to_tsvector('english', coalesce(("title")::text, '') || ' ' || coalesce(("body")::text, ''))) @@ plainto_tsquery('english', $1)
+	// [golang]
+	// SELECT * FROM articles WHERE match (`title`, `body`) against (? in boolean mode) ORDER BY match (`title`, `body`) against (? in boolean mode) DESC
+	// [+go* +go*]
+}
+
+// Example_vector shows pgvector similarity filtering and ordering.
+func Example_vector() {
+	sql, args, _ := exampleDB().Select("*").From("documents").
+		WhereVectorSimilarTo("embedding", xdb.Vector{0.1, 0.2}, 0.75).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM documents WHERE ("embedding" <=> $1::vector) <= $2 ORDER BY ("embedding" <=> $3::vector)
+	// [[0.1 0.2] 0.25 [0.1 0.2]]
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 33: Prepared statements, transaction hooks, tracing
+// ─────────────────────────────────────────────────────────────
+
+// Example_prepared_statements shows preparing a statement on a connection or transaction.
+func Example_prepared_statements() {
+	fmt.Println(`stmt, err := db.PrepareContext(ctx, "SELECT id, name FROM users WHERE id = $1")
+defer stmt.Close()
+
+var u User
+err = stmt.One(ctx, &u, "u1")
+
+txStmt, err := tx.PrepareContext(ctx, "INSERT INTO users (id, name) VALUES ($1, $2)")
+_, err = txStmt.Exec(ctx, "u2", "Bob")`)
+	// Output:
+	// stmt, err := db.PrepareContext(ctx, "SELECT id, name FROM users WHERE id = $1")
+	// defer stmt.Close()
+	//
+	// var u User
+	// err = stmt.One(ctx, &u, "u1")
+	//
+	// txStmt, err := tx.PrepareContext(ctx, "INSERT INTO users (id, name) VALUES ($1, $2)")
+	// _, err = txStmt.Exec(ctx, "u2", "Bob")
+}
+
+// Example_after_commit shows AfterCommit callbacks and transaction observers.
+func Example_after_commit() {
+	fmt.Println(`db = db.WithTransactionObserver(func(ev xdb.TransactionEvent) {
+    log.Println("tx", ev.Kind, ev.Depth, ev.Err)
+})
+
+err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+    tx.AfterCommit(func(ctx context.Context) error {
+        return sendWelcomeEmail(ctx, userID)
+    })
+    return tx.Tx(ctx, func(inner *xdb.TxDB) error {
+        inner.AfterCommit(func(ctx context.Context) error {
+            // discarded if this savepoint rolls back
+            return syncSearchIndex(ctx, userID)
+        })
+        return nil
+    })
+})`)
+	// Output:
+	// db = db.WithTransactionObserver(func(ev xdb.TransactionEvent) {
+	//     log.Println("tx", ev.Kind, ev.Depth, ev.Err)
+	// })
+	//
+	// err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+	//     tx.AfterCommit(func(ctx context.Context) error {
+	//         return sendWelcomeEmail(ctx, userID)
+	//     })
+	//     return tx.Tx(ctx, func(inner *xdb.TxDB) error {
+	//         inner.AfterCommit(func(ctx context.Context) error {
+	//             // discarded if this savepoint rolls back
+	//             return syncSearchIndex(ctx, userID)
+	//         })
+	//         return nil
+	//     })
+	// })
+}
+
+// Example_tracing shows OpenTelemetry tracing via WithTracer.
+func Example_tracing() {
+	fmt.Println(`tracer := otel.Tracer("app/db")
+db = db.WithTracer(tracer)
+
+// Queries create client spans named "db.query" with db.system.name,
+// db.operation.name, and db.query.text attributes.
+users, err := db.Select("id", "name").From("users").All(ctx, &users)`)
+	// Output:
+	// tracer := otel.Tracer("app/db")
+	// db = db.WithTracer(tracer)
+	//
+	// // Queries create client spans named "db.query" with db.system.name,
+	// // db.operation.name, and db.query.text attributes.
+	// users, err := db.Select("id", "name").From("users").All(ctx, &users)
+}
+
+// Example_select_generic shows generic raw query helpers.
+func Example_select_generic() {
+	fmt.Println(`users, err := xdb.Select[User](ctx, db,
+    "select * from users where active = ?", true)
+
+user, err := xdb.SelectOne[User](ctx, db,
+    "select * from users where id = ?", id)
+
+users, err = db.RawSelect[User](ctx, "select * from users where active = ?", true)
+user, err = db.RawSelectOne[User](ctx, "select * from users where id = ?", id)`)
+	// Output:
+	// users, err := xdb.Select[User](ctx, db,
+	//     "select * from users where active = ?", true)
+	//
+	// user, err := xdb.SelectOne[User](ctx, db,
+	//     "select * from users where id = ?", id)
+	//
+	// users, err = db.RawSelect[User](ctx, "select * from users where active = ?", true)
+	// user, err = db.RawSelectOne[User](ctx, "select * from users where id = ?", id)
+}
+
+// Example_raw_query_wrapper shows the receiver-style generic RawQuery wrapper.
+func Example_raw_query_wrapper() {
+	fmt.Println(`q := xdb.Raw[User](ctx, db)
+users, err := q.All("select * from users where active = ?", true)
+user, err := q.One("select * from users where id = ?", id)
+n, err := q.Exec("update users set active = ? where id = ?", false, id)`)
+	// Output:
+	// q := xdb.Raw[User](ctx, db)
+	// users, err := q.All("select * from users where active = ?", true)
+	// user, err := q.One("select * from users where id = ?", id)
+	// n, err := q.Exec("update users set active = ? where id = ?", false, id)
+}
+
+// Example_generic_builder_methods shows Go 1.27 generic methods on SelectBuilder.
+func Example_generic_builder_methods() {
+	fmt.Println(`users, err := db.Select("id", "name").From("users").Get[User](ctx)
+user, err := db.Select("id", "name").From("users").Where(xdb.Cond.Eq("id", id)).First[User](ctx)
+unique, err := db.Select().From("users").Where(xdb.Cond.Eq("id", id)).Sole[User](ctx)
+name, err := db.Select().From("users").Where(xdb.Cond.Eq("id", id)).Value[string](ctx, "name")
+page, err := db.Select().From("users").CursorPaginate[User](ctx, xdb.CursorOrder{Column: "id"}, 20, cursor)`)
+	// Output:
+	// users, err := db.Select("id", "name").From("users").Get[User](ctx)
+	// user, err := db.Select("id", "name").From("users").Where(xdb.Cond.Eq("id", id)).First[User](ctx)
+	// unique, err := db.Select().From("users").Where(xdb.Cond.Eq("id", id)).Sole[User](ctx)
+	// name, err := db.Select().From("users").Where(xdb.Cond.Eq("id", id)).Value[string](ctx, "name")
+	// page, err := db.Select().From("users").CursorPaginate[User](ctx, xdb.CursorOrder{Column: "id"}, 20, cursor)
 }

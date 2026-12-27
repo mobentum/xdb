@@ -209,6 +209,22 @@ func (b InsertBuilder) One(ctx context.Context, dest any) error {
 	return nil
 }
 
+// All executes the INSERT ... RETURNING query and scans all returned rows into dest.
+func (b InsertBuilder) All(ctx context.Context, dest any) error {
+	if !b.ec.supportsReturning() {
+		return fmt.Errorf("insert.All: driver %q does not support RETURNING", b.ec.driverName)
+	}
+	query, args, err := b.ToSQL()
+	if err != nil {
+		return fmt.Errorf("insert.All build: %w", err)
+	}
+	b.ec.log(ctx, "insert.All", query, args)
+	if err := b.ec.ext.SelectContext(ctx, dest, query, args...); err != nil {
+		return b.ec.wrapErr("insert.All", err, query, args)
+	}
+	return nil
+}
+
 func (b InsertBuilder) ToSQL() (string, []any, error) {
 	sql, args, err := b.data.ToSQL(questionPlaceholder)
 	if err != nil {
@@ -334,6 +350,22 @@ func (b UpdateBuilder) One(ctx context.Context, dest any) error {
 	return nil
 }
 
+// All executes the UPDATE ... RETURNING query and scans all returned rows into dest.
+func (b UpdateBuilder) All(ctx context.Context, dest any) error {
+	if !b.ec.supportsReturning() {
+		return fmt.Errorf("update.All: driver %q does not support RETURNING", b.ec.driverName)
+	}
+	query, args, err := b.ToSQL()
+	if err != nil {
+		return fmt.Errorf("update.All build: %w", err)
+	}
+	b.ec.log(ctx, "update.All", query, args)
+	if err := b.ec.ext.SelectContext(ctx, dest, query, args...); err != nil {
+		return b.ec.wrapErr("update.All", err, query, args)
+	}
+	return nil
+}
+
 func (b UpdateBuilder) ToSQL() (string, []any, error) {
 	sql, args, err := b.data.ToSQL(questionPlaceholder)
 	if err != nil {
@@ -410,6 +442,41 @@ func (b DeleteBuilder) ExecMustAffect(ctx context.Context) error {
 	return nil
 }
 
+// One executes DELETE ... RETURNING and scans the first returned row into dest.
+func (b DeleteBuilder) One(ctx context.Context, dest any) error {
+	if !b.ec.supportsReturning() {
+		return fmt.Errorf("delete.One: driver %q does not support RETURNING", b.ec.driverName)
+	}
+	query, args, err := b.ToSQL()
+	if err != nil {
+		return fmt.Errorf("delete.One build: %w", err)
+	}
+	b.ec.log(ctx, "delete.One", query, args)
+	if err := b.ec.ext.GetContext(ctx, dest, query, args...); err != nil {
+		if isNoRows(err) {
+			return ErrNotFound
+		}
+		return b.ec.wrapErr("delete.One", err, query, args)
+	}
+	return nil
+}
+
+// All executes DELETE ... RETURNING and scans all returned rows into dest.
+func (b DeleteBuilder) All(ctx context.Context, dest any) error {
+	if !b.ec.supportsReturning() {
+		return fmt.Errorf("delete.All: driver %q does not support RETURNING", b.ec.driverName)
+	}
+	query, args, err := b.ToSQL()
+	if err != nil {
+		return fmt.Errorf("delete.All build: %w", err)
+	}
+	b.ec.log(ctx, "delete.All", query, args)
+	if err := b.ec.ext.SelectContext(ctx, dest, query, args...); err != nil {
+		return b.ec.wrapErr("delete.All", err, query, args)
+	}
+	return nil
+}
+
 func (b DeleteBuilder) ToSQL() (string, []any, error) {
 	sql, args, err := b.data.ToSQL(questionPlaceholder)
 	if err != nil {
@@ -458,4 +525,25 @@ func updateOrInsert(ctx context.Context, ec execContext, table string, attribute
 	}
 	_, err = (InsertBuilder{ec: ec, data: insertData{table: table}}).SetMap(row).Exec(ctx)
 	return err
+}
+
+func truncate(ctx context.Context, ec execContext, table string) error {
+	if table == "" {
+		return fmt.Errorf("truncate: table is required")
+	}
+	query := "TRUNCATE TABLE " + table
+	switch ec.driverName {
+	case "postgres":
+		query = "TRUNCATE TABLE " + table + " RESTART IDENTITY"
+	case "sqlite3":
+		query = "DELETE FROM " + table
+	}
+	ec.log(ctx, "truncate", query, nil)
+	if _, err := ec.ext.ExecContext(ctx, query); err != nil {
+		return ec.wrapErr("truncate", err, query, nil)
+	}
+	if ec.driverName == "sqlite3" {
+		_, _ = ec.ext.ExecContext(ctx, "DELETE FROM sqlite_sequence WHERE name = ?", table)
+	}
+	return nil
 }

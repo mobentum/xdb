@@ -110,3 +110,18 @@ func TestMySQLIntegration_UpdateReturning_Unsupported(t *testing.T) {
 		}{})
 	assert.ErrorContains(t, err, `driver "mysql" does not support RETURNING`)
 }
+
+func TestMySQLIntegration_DeleteReturning_Unsupported(t *testing.T) {
+	d, _ := newMySQLMock(t)
+	defer d.Close()
+
+	var id string
+	err := d.Delete("users").Where(xdb.Cond.Eq("id", "u1")).Returning("id").One(context.Background(), &id)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support RETURNING")
+
+	var ids []string
+	err = d.Delete("users").Where(xdb.Cond.Eq("id", "u1")).Returning("id").All(context.Background(), &ids)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support RETURNING")
+}

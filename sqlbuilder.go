@@ -54,6 +54,7 @@ type selectData struct {
 	offset       *uint64
 	suffixes     []suffixClause
 	prefixes     []suffixClause // for WITH clauses etc.
+	err          error
 }
 
 func (d selectData) Distinct() selectData {
@@ -207,7 +208,17 @@ func (d selectData) RemoveOffset() selectData {
 	return d
 }
 
+func (d selectData) fail(err error) selectData {
+	if d.err == nil {
+		d.err = err
+	}
+	return d
+}
+
 func (d selectData) ToSQL(pf placeholderFormat) (string, []any, error) {
+	if d.err != nil {
+		return "", nil, d.err
+	}
 	if len(d.unions) > 0 {
 		return d.toSQLUnion(pf)
 	}
@@ -297,6 +308,9 @@ func writeOrderLimitOffsetSuffix(buf *strings.Builder, args *[]any, orderBy []or
 // renderCore renders SELECT columns FROM table JOIN … WHERE … GROUP BY … HAVING …
 // without ORDER BY, LIMIT, OFFSET, or SUFFIX (used for union members).
 func (d selectData) renderCore(pf placeholderFormat) (string, []any, error) {
+	if d.err != nil {
+		return "", nil, d.err
+	}
 	var buf strings.Builder
 	var args []any
 

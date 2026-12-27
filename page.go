@@ -3,8 +3,11 @@ package xdb
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 )
 
 // SortDir is the ORDER BY direction.
@@ -160,4 +163,185 @@ func PaginateWithCount[T any](ctx context.Context, b SelectBuilder, p Page) (*Pa
 		PageSize:   sz,
 		TotalPages: totalPages,
 	}, nil
+}
+
+// SimplePageResult wraps a page without a total count.
+type SimplePageResult[T any] struct {
+	Items    []T
+	Page     int
+	PageSize int
+	HasMore  bool
+}
+
+// SimplePaginate fetches one page using LIMIT/OFFSET with size+1 rows to
+// report HasMore without running a COUNT query.
+func SimplePaginate[T any](ctx context.Context, b SelectBuilder, p Page) (*SimplePageResult[T], error) {
+	sz := p.size()
+	number := p.Number
+	if number < 1 {
+		number = 1
+	}
+	d := b.data
+	limit := uint64(sz + 1)
+	offset := uint64((number - 1) * sz)
+	d.limit = &limit
+	d.offset = &offset
+	page := SelectBuilder{ec: b.ec, data: d, allowSort: b.allowSort, ctes: b.ctes}
+	var rows []T
+	if err := page.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	hasMore := len(rows) > sz
+	if hasMore {
+		rows = rows[:sz]
+	}
+	return &SimplePageResult[T]{
+		Items:    rows,
+		Page:     number,
+		PageSize: sz,
+		HasMore:  hasMore,
+	}, nil
+}
+
+// CursorOrder selects the column and direction for CursorPaginate.
+// The column should be unique and non-null for stable pages.
+type CursorOrder struct {
+	Column string
+	Dir    SortDir
+}
+
+// CursorResult wraps a cursor-paginated page. NextCursor is empty when
+// HasMore is false.
+type CursorResult[T any] struct {
+	Items      []T
+	NextCursor string
+	HasMore    bool
+	PageSize   int
+}
+
+func encodeCursor(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("cursor encode: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func decodeCursorValue[T any](cursor, column string, snake bool) (any, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	if err != nil {
+		return nil, fmt.Errorf("cursor decode: %w", err)
+	}
+	typ := reflect.TypeFor[T]()
+	for typ.Kind() == reflect.Ptr {
+		typ = typ.Elem()
+	}
+	var fieldType reflect.Type
+	if typ.Kind() == reflect.Struct {
+		var fields []Field
+		if snake {
+			fields = FieldsSnake(typ)
+		} else {
+			fields = Fields(typ)
+		}
+		for _, f := range fields {
+			if f.Column == column {
+				fieldType = typ.FieldByIndex(f.Index).Type
+				break
+			}
+		}
+		if fieldType == nil {
+			return nil, fmt.Errorf("cursor paginate: destination has no column %q", column)
+		}
+	} else {
+		fieldType = typ
+	}
+	for fieldType.Kind() == reflect.Ptr {
+		fieldType = fieldType.Elem()
+	}
+	ptr := reflect.New(fieldType)
+	if err := json.Unmarshal(raw, ptr.Interface()); err != nil {
+		return nil, fmt.Errorf("cursor decode: %w", err)
+	}
+	return ptr.Elem().Interface(), nil
+}
+
+// CursorPaginate fetches a keyset page ordered by order.Column. Pass the empty
+// cursor for the first page and result.NextCursor for the next page.
+func CursorPaginate[T any](ctx context.Context, b SelectBuilder, order CursorOrder, size int, cursor string) (*CursorResult[T], error) {
+	if size <= 0 {
+		return nil, fmt.Errorf("cursor paginate: size must be positive")
+	}
+	column := order.Column
+	if column == "" {
+		return nil, fmt.Errorf("cursor paginate: order column is required")
+	}
+	dir := order.Dir
+	if dir == "" {
+		dir = ASC
+	}
+	if dir != ASC && dir != DESC {
+		return nil, fmt.Errorf("cursor paginate: invalid direction %q", dir)
+	}
+	lookup := column
+	if i := strings.LastIndexByte(lookup, '.'); i >= 0 {
+		lookup = lookup[i+1:]
+	}
+	d := b.data
+	d.orderBy = []orderClause{{sql: column + " " + string(dir)}}
+	d.limit = nil
+	d.offset = nil
+	limit := uint64(size + 1)
+	d.limit = &limit
+	if cursor != "" {
+		value, err := decodeCursorValue[T](cursor, lookup, b.ec.snakeCase)
+		if err != nil {
+			return nil, err
+		}
+		pred := Cond.Gt(column, value)
+		if dir == DESC {
+			pred = Cond.Lt(column, value)
+		}
+		preds := make([]Predicate, len(d.wherePreds), len(d.wherePreds)+1)
+		copy(preds, d.wherePreds)
+		d.wherePreds = append(preds, pred)
+	}
+	page := SelectBuilder{ec: b.ec, data: d, allowSort: b.allowSort, ctes: b.ctes}
+	var rows []T
+	if err := page.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	result := &CursorResult[T]{PageSize: size}
+	if len(rows) > size {
+		result.HasMore = true
+		rows = rows[:size]
+	}
+	result.Items = rows
+	if result.HasMore && len(rows) > 0 {
+		value, ok := columnValueByTagMode(rows[len(rows)-1], lookup, b.ec.snakeCase)
+		if !ok {
+			return nil, fmt.Errorf("cursor paginate: row has no column %q", lookup)
+		}
+		next, err := encodeCursor(value)
+		if err != nil {
+			return nil, err
+		}
+		result.NextCursor = next
+	}
+	return result, nil
+}
+
+// SimplePaginate runs LIMIT/OFFSET pagination without a COUNT query.
+func (b SelectBuilder) SimplePaginate[T any](ctx context.Context, p Page) (*SimplePageResult[T], error) {
+	return SimplePaginate[T](ctx, b, p)
+}
+
+// CursorPaginate runs keyset pagination ordered by order.Column.
+func (b SelectBuilder) CursorPaginate[T any](ctx context.Context, order CursorOrder, size int, cursor string) (*CursorResult[T], error) {
+	return CursorPaginate[T](ctx, b, order, size, cursor)
+}
+
+// PaginateWithCount runs single-query pagination using COUNT(*) OVER().
+func (b SelectBuilder) PaginateWithCount[T any](ctx context.Context, p Page) (*PageResult[T], error) {
+	return PaginateWithCount[T](ctx, b, p)
 }

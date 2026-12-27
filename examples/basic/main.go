@@ -320,6 +320,29 @@ func main() {
 		fmt.Printf("    %s — %s (%d)\n", u.ID, u.Name, u.Age)
 	}
 
+	// ── Cursor pagination ───────────────────────────────
+
+	fmt.Println("\n==> Cursor pagination (size 2)...")
+	cursor := ""
+	for {
+		page, err := xdb.CursorPaginate[User](ctx,
+			db.Select("id", "name", "age").From("users"),
+			xdb.CursorOrder{Column: "id", Dir: xdb.ASC},
+			2,
+			cursor,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+		for _, u := range page.Items {
+			fmt.Printf("    %s — %s (%d)\n", u.ID, u.Name, u.Age)
+		}
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
+	}
+
 	// ── Streaming (Each) ────────────────────────────────
 
 	fmt.Println("\n==> Streaming all users via Each...")
@@ -345,6 +368,18 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("    Total users (raw): %d\n", total)
+
+	// ── Truncate ────────────────────────────────────────
+
+	fmt.Println("\n==> Truncating users...")
+	if err := db.Truncate(ctx, "users"); err != nil {
+		log.Fatal(err)
+	}
+	afterTruncate, err := db.Select("1").From("users").Count(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("    Users after truncate: %d (expected 0)\n", afterTruncate)
 
 	// ── Tear down: roll back all migrations ─────────────
 
