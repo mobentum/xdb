@@ -1539,3 +1539,129 @@ func TestIntegration_TxSchema(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestIntegration_SimplePaginate(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	type User struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	mock.ExpectQuery(`SELECT id, name FROM users ORDER BY id ASC LIMIT 3 OFFSET 0`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).
+			AddRow("1", "A").AddRow("2", "B").AddRow("3", "C"))
+
+	res, err := xdb.SimplePaginate[User](ctx,
+		d.Select("id", "name").From("users").OrderBy("id", xdb.ASC),
+		xdb.Page{Number: 1, Size: 2})
+	require.NoError(t, err)
+	assert.Len(t, res.Items, 2)
+	assert.Equal(t, 1, res.Page)
+	assert.Equal(t, 2, res.PageSize)
+	assert.True(t, res.HasMore)
+
+	mock.ExpectQuery(`SELECT id, name FROM users ORDER BY id ASC LIMIT 3 OFFSET 2`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("3", "C"))
+	res, err = xdb.SimplePaginate[User](ctx,
+		d.Select("id", "name").From("users").OrderBy("id", xdb.ASC),
+		xdb.Page{Number: 2, Size: 2})
+	require.NoError(t, err)
+	assert.Len(t, res.Items, 1)
+	assert.False(t, res.HasMore)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_CursorPaginate(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	type User struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	mock.ExpectQuery(`SELECT id, name FROM users ORDER BY id ASC LIMIT 3`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).
+			AddRow("1", "A").AddRow("2", "B").AddRow("3", "C"))
+
+	first, err := xdb.CursorPaginate[User](ctx,
+		d.Select("id", "name").From("users"),
+		xdb.CursorOrder{Column: "id"}, 2, "")
+	require.NoError(t, err)
+	assert.Len(t, first.Items, 2)
+	assert.Equal(t, "1", first.Items[0].ID)
+	assert.True(t, first.HasMore)
+	require.NotEmpty(t, first.NextCursor)
+
+	mock.ExpectQuery(`SELECT id, name FROM users WHERE id > \$1 ORDER BY id ASC LIMIT 3`).
+		WithArgs("2").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("3", "C"))
+	second, err := xdb.CursorPaginate[User](ctx,
+		d.Select("id", "name").From("users"),
+		xdb.CursorOrder{Column: "id"}, 2, first.NextCursor)
+	require.NoError(t, err)
+	assert.Len(t, second.Items, 1)
+	assert.Equal(t, "3", second.Items[0].ID)
+	assert.False(t, second.HasMore)
+	assert.Empty(t, second.NextCursor)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_CursorPaginate_DescInt(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	type Item struct {
+		ID int `db:"id"`
+	}
+	mock.ExpectQuery(`SELECT id FROM items ORDER BY id DESC LIMIT 3`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(3).AddRow(2).AddRow(1))
+	first, err := xdb.CursorPaginate[Item](ctx,
+		d.Select("id").From("items"),
+		xdb.CursorOrder{Column: "id", Dir: xdb.DESC}, 2, "")
+	require.NoError(t, err)
+	assert.Len(t, first.Items, 2)
+	assert.True(t, first.HasMore)
+
+	mock.ExpectQuery(`SELECT id FROM items WHERE id < \$1 ORDER BY id DESC LIMIT 3`).
+		WithArgs(2).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	second, err := xdb.CursorPaginate[Item](ctx,
+		d.Select("id").From("items"),
+		xdb.CursorOrder{Column: "id", Dir: xdb.DESC}, 2, first.NextCursor)
+	require.NoError(t, err)
+	assert.Len(t, second.Items, 1)
+	assert.False(t, second.HasMore)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_CursorPaginate_Errors(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	_, err := xdb.CursorPaginate[struct {
+		ID string `db:"id"`
+	}](ctx, d.Select("id").From("users"), xdb.CursorOrder{Column: "id"}, 0, "")
+	assert.Error(t, err)
+	_, err = xdb.CursorPaginate[struct {
+		ID string `db:"id"`
+	}](ctx, d.Select("id").From("users"), xdb.CursorOrder{}, 2, "")
+	assert.Error(t, err)
+	_, err = xdb.CursorPaginate[struct {
+		ID string `db:"id"`
+	}](ctx, d.Select("id").From("users"), xdb.CursorOrder{Column: "id", Dir: "SIDEWAYS"}, 2, "")
+	assert.Error(t, err)
+	_, err = xdb.CursorPaginate[struct {
+		ID string `db:"id"`
+	}](ctx, d.Select("id").From("users"), xdb.CursorOrder{Column: "id"}, 2, "!!!")
+	assert.Error(t, err)
+	_, err = xdb.CursorPaginate[struct {
+		Name string `db:"name"`
+	}](ctx, d.Select("name").From("users"), xdb.CursorOrder{Column: "id"}, 2, "MQ")
+	assert.Error(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

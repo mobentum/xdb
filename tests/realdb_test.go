@@ -1102,3 +1102,74 @@ func TestRealDB_SchemaBuilder(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
+
+func TestRealDB_SimpleAndCursorPagination(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"u1", "u2", "u3", "u4", "u5"} {
+		_, err := db.Insert("users").Columns("id", "name").Values(id, "User "+id).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	type user struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	base := func() xdb.SelectBuilder {
+		return db.Select("id", "name").From("users")
+	}
+
+	simple, err := xdb.SimplePaginate[user](ctx, base().OrderBy("id", xdb.ASC), xdb.Page{Number: 1, Size: 2})
+	require.NoError(t, err)
+	assert.Len(t, simple.Items, 2)
+	assert.True(t, simple.HasMore)
+
+	simple, err = xdb.SimplePaginate[user](ctx, base().OrderBy("id", xdb.ASC), xdb.Page{Number: 3, Size: 2})
+	require.NoError(t, err)
+	assert.Len(t, simple.Items, 1)
+	assert.False(t, simple.HasMore)
+
+	var cursor string
+	var asc []string
+	for {
+		page, err := xdb.CursorPaginate[user](ctx, base(), xdb.CursorOrder{Column: "id"}, 2, cursor)
+		require.NoError(t, err)
+		for _, u := range page.Items {
+			asc = append(asc, u.ID)
+		}
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	assert.Equal(t, []string{"u1", "u2", "u3", "u4", "u5"}, asc)
+
+	cursor = ""
+	var desc []string
+	for {
+		page, err := xdb.CursorPaginate[user](ctx, base(), xdb.CursorOrder{Column: "id", Dir: xdb.DESC}, 2, cursor)
+		require.NoError(t, err)
+		for _, u := range page.Items {
+			desc = append(desc, u.ID)
+		}
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	assert.Equal(t, []string{"u5", "u4", "u3", "u2", "u1"}, desc)
+
+	var scalar []string
+	cursor = ""
+	for {
+		page, err := xdb.CursorPaginate[string](ctx, db.Select("id").From("users"), xdb.CursorOrder{Column: "id"}, 2, cursor)
+		require.NoError(t, err)
+		scalar = append(scalar, page.Items...)
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	assert.Equal(t, []string{"u1", "u2", "u3", "u4", "u5"}, scalar)
+}

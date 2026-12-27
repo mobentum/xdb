@@ -1677,3 +1677,62 @@ err = schema.DropIfExists(ctx, "accounts")`)
 	// err = schema.Rename(ctx, "users", "accounts")
 	// err = schema.DropIfExists(ctx, "accounts")
 }
+
+// ─────────────────────────────────────────────────────────────
+// Suite 28: Simple and cursor pagination
+// ─────────────────────────────────────────────────────────────
+
+// Example_simple_paginate shows LIMIT/OFFSET pagination without a COUNT query.
+// HasMore is detected by fetching size+1 rows.
+func Example_simple_paginate() {
+	fmt.Println(`result, err := xdb.SimplePaginate[Post](ctx,
+    db.Select("id", "title").From("posts").OrderBy("id", xdb.ASC),
+    xdb.Page{Number: 1, Size: 20},
+)
+// result.Items, result.Page, result.PageSize, result.HasMore`)
+	// Output:
+	// result, err := xdb.SimplePaginate[Post](ctx,
+	//     db.Select("id", "title").From("posts").OrderBy("id", xdb.ASC),
+	//     xdb.Page{Number: 1, Size: 20},
+	// )
+	// // result.Items, result.Page, result.PageSize, result.HasMore
+}
+
+// Example_cursor_paginate shows keyset pagination by one ordered column.
+// Pass the empty cursor for the first page, then result.NextCursor until
+// result.HasMore is false.
+func Example_cursor_paginate() {
+	fmt.Println(`var cursor string
+for {
+    page, err := xdb.CursorPaginate[Post](ctx,
+        db.Select("id", "title").From("posts"),
+        xdb.CursorOrder{Column: "id", Dir: xdb.ASC},
+        20, cursor,
+    )
+    if err != nil { return err }
+    for _, post := range page.Items {
+        // process post
+    }
+    if !page.HasMore {
+        break
+    }
+    cursor = page.NextCursor
+}`)
+	// Output:
+	// var cursor string
+	// for {
+	//     page, err := xdb.CursorPaginate[Post](ctx,
+	//         db.Select("id", "title").From("posts"),
+	//         xdb.CursorOrder{Column: "id", Dir: xdb.ASC},
+	//         20, cursor,
+	//     )
+	//     if err != nil { return err }
+	//     for _, post := range page.Items {
+	//         // process post
+	//     }
+	//     if !page.HasMore {
+	//         break
+	//     }
+	//     cursor = page.NextCursor
+	// }
+}

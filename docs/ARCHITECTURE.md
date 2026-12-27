@@ -61,7 +61,7 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 | `DeleteBuilder` | `mutate.go` | DELETE query builder: `OrderBy`/`OrderByRaw`, `Limit`, `Returning` with `One`/`All` |
 | `CTEBuilder` | `cte.go` | Common Table Expression builder; `compileSubSelect` shared by join and predicate subqueries |
 | `LockBuilder` | `lock.go` | FOR UPDATE / FOR SHARE builder |
-| `Page` / `PageResult` | `page.go` | Pagination types + generic helper (`Paginate`, `PaginateWithCount`) |
+| `Page` / `PageResult` | `page.go` | Pagination types + generic helpers (`Paginate`, `PaginateWithCount`, `SimplePaginate`, `CursorPaginate`, `CursorOrder`, `CursorResult`) |
 | `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go` | Generic read helpers, single-row helpers, and offset/keyset iterators |
 | `Field`, `Fields`, `FieldsSnake`, `ColumnName` | `struct.go` | Exported struct column metadata and snake_case helpers |
 | `Migration`, `Migrator` | `gomigrate.go` | Go-defined migrations with `Migrate`, `Rollback`, and `Applied`; independent of golang-migrate SQL files |

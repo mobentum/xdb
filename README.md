@@ -26,7 +26,7 @@ go test -run=Example -v
 - **Error translation** — driver errors mapped to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization` / `ErrDeadlock`, `ErrLockTimeout`, `ErrCheckViolation`, `ErrNotNullViolation`, `ErrConnection`, plus `ErrMultipleRows` from `Sole`
 - **Observability** — configurable structured logging via `slog`, errors include SQL and args via `QueryError`
 - **Locking** — `ForUpdate().SkipLocked()`, `ForShare().NoWait()`, `Of(tables...)`
-- **Pagination** — `Paginate[T]` (2 round-trips) and `PaginateWithCount[T]` (1 round-trip via `COUNT(*) OVER()`)
+- **Pagination** — `Paginate[T]` (2 round-trips), `PaginateWithCount[T]` (1 round-trip via `COUNT(*) OVER()`), `SimplePaginate[T]` (no COUNT; `HasMore`), and keyset `CursorPaginate[T]`
 - **Transactions** — `DB.Tx()` with auto-rollback on error or panic, nested `TxDB.Tx()` savepoints, and `DB.TxRetry()` retries on serialization/lock timeout
 - **CTE** — `CTE().WithCTE()` / `WithSelectCTE()` for common table expressions
 - **UNION / INTERSECT / EXCEPT** — `Union()`, `Intersect()`, `Except()` with `All` variants
@@ -60,7 +60,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 93 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 95 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -207,6 +207,8 @@ err := db.TxRetry(ctx, 3, func(tx *xdb.TxDB) error { /* retried on ErrSerializat
 // Pagination
 result, _ := xdb.Paginate[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
 result, _ := xdb.PaginateWithCount[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
+simple, _ := xdb.SimplePaginate[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
+cursorPage, _ := xdb.CursorPaginate[Post](ctx, db.Select("id", "title").From("posts"), xdb.CursorOrder{Column: "id", Dir: ASC}, 20, cursor)
 
 // Read helpers & chunking
 name, _ := xdb.Value[string](ctx, db.Select().From("users").Where(Cond.Eq("id", id)), "name")

@@ -63,7 +63,8 @@
 
 - **Allocations per chain call** — immutability copies the entire builder struct on every method call (by design).
 - **`ToSQL()` regenerates every call** — value receivers prevent caching the result on the builder. The `strings.Builder` implementation is fast (~800ns for a 5-call chain).
-- **`Paginate[T]` runs 2 round-trips** — uses separate COUNT and data queries. Use `PaginateWithCount[T]` for a single-round-trip alternative with `COUNT(*) OVER()`.
+- **`Paginate[T]` runs 2 round-trips** — uses separate COUNT and data queries. Use `PaginateWithCount[T]` for a single-round-trip alternative with `COUNT(*) OVER()`, or `SimplePaginate[T]` for LIMIT/OFFSET without a total count (`HasMore` from size+1).
+- **`CursorPaginate` limits** — supports one order column (`CursorOrder{Column, Dir}`), overrides ORDER BY, and clears any existing LIMIT/OFFSET. The order column should be unique and non-null; duplicate values can be skipped. Cursors are opaque base64-encoded JSON values decoded using the destination struct's `db:`-tagged field type (or the scalar type for scalar destinations), so renaming the column/field or changing its type invalidates existing cursors. There is no previous/backwards cursor or multi-column cursor support.
 - **`PaginateWithCount` uses reflection** — the single-query optimization scans result columns programmatically for struct mapping. Overhead is negligible for pagination (one call per request).
 
 ## Testing

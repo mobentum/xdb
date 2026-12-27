@@ -320,6 +320,29 @@ func main() {
 		fmt.Printf("    %s — %s (%d)\n", u.ID, u.Name, u.Age)
 	}
 
+	// ── Cursor pagination ───────────────────────────────
+
+	fmt.Println("\n==> Cursor pagination (size 2)...")
+	cursor := ""
+	for {
+		page, err := xdb.CursorPaginate[User](ctx,
+			db.Select("id", "name", "age").From("users"),
+			xdb.CursorOrder{Column: "id", Dir: xdb.ASC},
+			2,
+			cursor,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+		for _, u := range page.Items {
+			fmt.Printf("    %s — %s (%d)\n", u.ID, u.Name, u.Age)
+		}
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
+	}
+
 	// ── Streaming (Each) ────────────────────────────────
 
 	fmt.Println("\n==> Streaming all users via Each...")
