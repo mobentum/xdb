@@ -20,6 +20,12 @@ func (t *TxDB) Select(cols ...string) SelectBuilder {
 	return SelectBuilder{ec: ec, data: selectData{columns: cols}}
 }
 
+func (t *TxDB) CTE() CTEBuilder {
+	ec := t.ec
+	ec.ext = t.tx
+	return CTEBuilder{ec: ec, ctes: []CTE{}}
+}
+
 // Insert starts an INSERT builder on the transaction.
 func (t *TxDB) Insert(table string) InsertBuilder {
 	ec := t.ec
