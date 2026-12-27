@@ -144,3 +144,4 @@ func (d *DB) migrationURL(opts MigrateOptions) string {
 	}
 	return raw + "?x-migrations-table=" + url.QueryEscape(opts.Table)
 }
+
