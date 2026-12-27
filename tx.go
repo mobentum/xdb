@@ -17,6 +17,14 @@ type TxDB struct {
 
 // Tx runs fn in a nested savepoint on the transaction, rolling the savepoint back
 // on error or panic and releasing it on success.
+func (t *TxDB) baseEc() execContext {
+	ec := t.ec
+	if ec.ext == nil {
+		ec.ext = t.tx
+	}
+	return ec
+}
+
 func (t *TxDB) Tx(ctx context.Context, fn func(*TxDB) error) error {
 	t.savepoint++
 	name := fmt.Sprintf("xdb_sp_%d", t.savepoint)
@@ -47,70 +55,60 @@ func (t *TxDB) Tx(ctx context.Context, fn func(*TxDB) error) error {
 
 // Select starts a SELECT builder on the transaction.
 func (t *TxDB) Select(cols ...string) SelectBuilder {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return SelectBuilder{ec: ec, data: selectData{columns: cols}}
 }
 
 // CTE starts a CTE builder on the transaction.
 func (t *TxDB) CTE() CTEBuilder {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return CTEBuilder{ec: ec, ctes: []CTE{}}
 }
 
 // Insert starts an INSERT builder on the transaction.
 func (t *TxDB) Insert(table string) InsertBuilder {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return InsertBuilder{ec: ec, data: insertData{table: table}}
 }
 
 // Update starts an UPDATE builder on the transaction.
 func (t *TxDB) Update(table string) UpdateBuilder {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return UpdateBuilder{ec: ec, data: updateData{table: table}}
 }
 
 // Delete starts a DELETE builder on the transaction.
 func (t *TxDB) Delete(table string) DeleteBuilder {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return DeleteBuilder{ec: ec, data: deleteData{table: table}}
 }
 
 // UpdateOrInsert runs DB.UpdateOrInsert on the transaction.
 func (t *TxDB) UpdateOrInsert(ctx context.Context, table string, attributes, values map[string]any) error {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return updateOrInsert(ctx, ec, table, attributes, values)
 }
 
 // Truncate runs DB.Truncate on the transaction.
 func (t *TxDB) Truncate(ctx context.Context, table string) error {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return truncate(ctx, ec, table)
 }
 
 // RawOne executes rawSQL on the transaction and scans a single row into dest.
 func (t *TxDB) RawOne(ctx context.Context, dest any, rawSQL string, args ...any) error {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return rawOne(ctx, ec, dest, rawSQL, args...)
 }
 
 // RawAll executes rawSQL on the transaction and scans all rows into dest.
 func (t *TxDB) RawAll(ctx context.Context, dest any, rawSQL string, args ...any) error {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return rawAll(ctx, ec, dest, rawSQL, args...)
 }
 
 // RawExec executes rawSQL on the transaction and returns rows affected.
 func (t *TxDB) RawExec(ctx context.Context, rawSQL string, args ...any) (int64, error) {
-	ec := t.ec
-	ec.ext = t.tx
+	ec := t.baseEc()
 	return rawExec(ctx, ec, rawSQL, args...)
 }

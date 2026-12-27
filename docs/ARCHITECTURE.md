@@ -65,6 +65,9 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 | `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go` | Generic read helpers, single-row helpers, and offset/keyset iterators |
 | `Field`, `Fields`, `FieldsSnake`, `ColumnName` | `struct.go` | Exported struct column metadata and snake_case helpers |
 | `JsonPathExpr`, `JSONText` | `jsonpath.go` | Cross-dialect JSON path predicates and expression rendering (`#>>`/`JSON_EXTRACT`/`json_extract` rewrite) |
+| `Encrypter`, `AESEncrypter`, `Encrypted[T]` | `encryption.go` | AES-GCM encrypter plus transparent argument encryption and destination decryption wrapper |
+| `FullText`, `SearchMode` | `search.go` | Full-text search predicates and relevance ordering for PostgreSQL/MySQL |
+| `Vector` | `vector.go` | pgvector value/scan, similarity filtering, and distance ordering |
 | `Migration`, `Migrator` | `gomigrate.go` | Go-defined migrations with `Migrate`, `Rollback`, and `Applied`; independent of golang-migrate SQL files |
 | `SchemaBuilder`, `Blueprint`, `Column`, `ForeignKey` | `schema.go` | Create/alter/drop/rename/inspect tables with dialect-aware column types, modifiers, unique/primary constraints, indexes, and foreign keys; `schema_inspect.go` lists tables/views/columns/indexes/FKs/types; `schema_dump.go` dumps/loads SQL |
 
@@ -142,6 +145,10 @@ Builder `ToSQL()` calls produce canonical `?`-placeholder SQL. The `execContext.
 ### 9. Go-defined migrations (`gomigrate.go`)
 
 `Migration{Name, Run, Down}` entries are sorted by name and recorded in a bookkeeping table (`xdb_migrations` by default, configurable via `Migrator.Table`). `Migrator.Migrate` runs pending entries in ascending name order and assigns one batch number; `Rollback` runs `Down` for the latest batch in descending order; `Applied` lists recorded names. Each `Run`/`Down` receives the `*DB` directly; wrap inside `db.Tx` for transactional behavior.
+
+### 9b. Encryption, full-text, and vectors (`encryption.go`, `search.go`, `vector.go`)
+
+`WithEncrypter` installs an `Encrypter` on the execution wrapper: `Encrypted[T]` arguments are encrypted before binding, and `Encrypted[T]` destination fields are decrypted after scanning by a cached reflection walk. `NewAESEncrypter` provides AES-GCM with random nonces and base64 text. `WhereFullText`/`OrderByRelevance` render PostgreSQL `to_tsvector`/`tsquery` or MySQL `MATCH ... AGAINST` SQL at builder time; `Blueprint.FullText` creates matching indexes. Vector helpers support PostgreSQL pgvector (`<=>`, `?::vector`) with `Vector` implementing `driver.Valuer`/`sql.Scanner`; `Blueprint.Vector` renders `vector(n)`.
 
 ### 10. Schema builder, introspection, and dump (`schema.go`, `schema_inspect.go`, `schema_dump.go`)
 

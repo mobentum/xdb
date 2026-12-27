@@ -198,6 +198,7 @@ type DB struct {
 	logger      *slog.Logger
 	logQueries  bool
 	snakeCase   bool
+	encrypter   Encrypter
 	dsn         string   // stored for migration support
 	txOverride  *sqlx.Tx // when set, queries use this tx instead of the pool
 	forceWriter bool
@@ -234,7 +235,7 @@ func (d *DB) WithTx(tx *sqlx.Tx) *DB {
 
 func (d *DB) ecFor(ext queryExecutor) execContext {
 	return execContext{
-		ext:        ext,
+		ext:        encryptingExecutor{inner: ext, encrypter: d.encrypter},
 		pf:         d.pf,
 		driverName: d.dialect.DriverName(),
 		dialect:    d.dialect,
@@ -362,6 +363,14 @@ func WrapReplicas(writer *sqlx.DB, readers []*sqlx.DB, d Dialect) *DB {
 		pf:      d.Placeholder(),
 		logger:  slog.Default(),
 	}
+}
+
+// WithEncrypter returns a copy of DB that encrypts Encrypted[...] arguments and
+// decrypts Encrypted[...] destination fields using encrypter.
+func (d *DB) WithEncrypter(encrypter Encrypter) *DB {
+	cp := *d
+	cp.encrypter = encrypter
+	return &cp
 }
 
 // WithSnakeCase returns a copy of DB that falls back to snake_case column names
@@ -518,7 +527,7 @@ func (d *DB) Tx(ctx context.Context, fn func(*TxDB) error) error {
 			panic(p)
 		}
 	}()
-	tdb := &TxDB{tx: tx, ec: d.ec()}
+	tdb := &TxDB{tx: tx, ec: d.ecFor(tx)}
 	if err := fn(tdb); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
 			return fmt.Errorf("rollback (%v) after: %w", rbErr, err)

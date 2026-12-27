@@ -5,6 +5,7 @@ package xdb_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"regexp"
 	"testing"
@@ -1836,4 +1837,109 @@ func TestIntegration_ReplicationRouting(t *testing.T) {
 
 	require.NoError(t, writerMock.ExpectationsWereMet())
 	require.NoError(t, readerMock.ExpectationsWereMet())
+}
+
+type encryptedArgMatcher struct {
+	enc  xdb.Encrypter
+	want string
+}
+
+func (m encryptedArgMatcher) Match(v driver.Value) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	plain, err := m.enc.DecryptString(s)
+	return err == nil && plain == m.want
+}
+
+func TestIntegration_EncryptedValues(t *testing.T) {
+	enc, err := xdb.NewAESEncrypter([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	d, mock := newMock(t)
+	d = d.WithEncrypter(enc)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectExec(`INSERT INTO vaults \(secret,codes\) VALUES \(\$1,\$2\)`).
+		WithArgs(
+			encryptedArgMatcher{enc: enc, want: "top"},
+			encryptedArgMatcher{enc: enc, want: `["a","b"]`},
+		).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	_, err = d.Insert("vaults").Columns("secret", "codes").
+		Values(xdb.Encrypted[string]{Value: "top"}, &xdb.Encrypted[[]string]{Value: []string{"a", "b"}}).
+		Exec(ctx)
+	require.NoError(t, err)
+
+	secretCipher, err := enc.EncryptString("top")
+	require.NoError(t, err)
+	codesCipher, err := enc.EncryptString(`["a","b"]`)
+	require.NoError(t, err)
+	mock.ExpectQuery(`SELECT id, secret, codes FROM vaults WHERE id = \$1`).WithArgs("v1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "secret", "codes"}).AddRow("v1", secretCipher, codesCipher))
+
+	type vault struct {
+		ID     string                   `db:"id"`
+		Secret xdb.Encrypted[string]    `db:"secret"`
+		Codes  *xdb.Encrypted[[]string] `db:"codes"`
+	}
+	var v vault
+	require.NoError(t, d.Select("id", "secret", "codes").From("vaults").Where(xdb.Cond.Eq("id", "v1")).One(ctx, &v))
+	assert.Equal(t, "top", v.Secret.Value)
+	require.NotNil(t, v.Codes)
+	assert.Equal(t, []string{"a", "b"}, v.Codes.Value)
+
+	mock.ExpectQuery(`SELECT id, secret, codes FROM vaults WHERE id = \$1`).WithArgs("v2").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "secret", "codes"}).AddRow("v2", secretCipher, nil))
+	var v2 vault
+	require.NoError(t, d.Select("id", "secret", "codes").From("vaults").Where(xdb.Cond.Eq("id", "v2")).One(ctx, &v2))
+	assert.Nil(t, v2.Codes)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_EncryptedValuesWithoutEncrypter(t *testing.T) {
+	enc, err := xdb.NewAESEncrypter([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	_, err = d.Insert("vaults").Columns("secret").Values(xdb.Encrypted[string]{Value: "top"}).Exec(ctx)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithEncrypter")
+
+	cipher, err := enc.EncryptString("top")
+	require.NoError(t, err)
+	mock.ExpectQuery(`SELECT secret FROM vaults`).
+		WillReturnRows(sqlmock.NewRows([]string{"secret"}).AddRow(cipher))
+	type vault struct {
+		Secret xdb.Encrypted[string] `db:"secret"`
+	}
+	var v vault
+	err = d.Select("secret").From("vaults").One(ctx, &v)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "WithEncrypter")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_EncryptedValuesInTx(t *testing.T) {
+	enc, err := xdb.NewAESEncrypter([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	d, mock := newMock(t)
+	d = d.WithEncrypter(enc)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO vaults \(secret\) VALUES \(\$1\)`).
+		WithArgs(encryptedArgMatcher{enc: enc, want: "tx-secret"}).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	err = d.Tx(ctx, func(tx *xdb.TxDB) error {
+		_, err := tx.Insert("vaults").Columns("secret").Values(xdb.Encrypted[string]{Value: "tx-secret"}).Exec(ctx)
+		return err
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -45,6 +45,9 @@ go test -run=Example -v
 - **Subquery predicates** — `Cond.Exists`, `Cond.NotExists`, `Cond.InSubquery`, `Cond.NotInSubquery`
 - **More predicates** — `Cond.NotIn`, `Cond.NotLike`, `Cond.NotBetween`, validated `Cond.Column`
 - **Select-list control** — `Distinct`, `Columns`, `Reselect`
+- **Encrypted columns** — `DB.WithEncrypter`, built-in AES-GCM `NewAESEncrypter`, and `Encrypted[T]` values/fields with transparent bind/scan
+- **Full-text search** — `WhereFullText` and `OrderByRelevance` for PostgreSQL (`tsvector`) and MySQL/MariaDB (`MATCH ... AGAINST`) with `Blueprint.FullText`
+- **Vectors** — `Vector` type, `WhereVectorSimilarTo`, `OrderByVectorDistance`, and `Blueprint.Vector` for PostgreSQL/pgvector
 - **Migrations** — `MigrateUp`, `MigrateDown`, `MigrateTo`, `MigrateStep` via `golang-migrate`, plus Go-defined `Migration` entries and `Migrator` (`Migrate`, `Rollback`, `Applied`)
 - **Struct metadata & snake_case** — exported `Fields`, `FieldsSnake`, `ColumnName`; opt-in `DBConfig.SnakeCaseColumns` / `DB.WithSnakeCase(true)` enables snake_case column fallback and sqlx scanning for untagged fields
 - **Raw ordering** — `OrderByRaw(sql, args...)` on SELECT, UPDATE, and DELETE builders
@@ -62,7 +65,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 100 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 103 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 

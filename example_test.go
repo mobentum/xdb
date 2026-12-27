@@ -1859,3 +1859,72 @@ users, err := db.Writer().Select("id", "name").From("users").All(ctx, &users)`)
 	// // Use Writer() for read-your-own-writes (sticky reads):
 	// users, err := db.Writer().Select("id", "name").From("users").All(ctx, &users)
 }
+
+// ─────────────────────────────────────────────────────────────
+// Suite 32: Encryption, full-text search, and vectors
+// ─────────────────────────────────────────────────────────────
+
+// Example_encryption shows encrypted columns with WithEncrypter and Encrypted[T].
+func Example_encryption() {
+	fmt.Println(`enc, err := xdb.NewAESEncrypter(key)
+db, err = db.WithEncrypter(enc)
+
+_, err = db.Insert("vaults").Columns("secret").
+    Values(xdb.Encrypted[string]{Value: "ghp_secret"}).
+    Exec(ctx)
+
+type Vault struct {
+    Secret xdb.Encrypted[string]
+    Codes  *xdb.Encrypted[[]string]
+}
+var v Vault
+err = db.Select().From("vaults").One(ctx, &v)`)
+	// Output:
+	// enc, err := xdb.NewAESEncrypter(key)
+	// db, err = db.WithEncrypter(enc)
+	//
+	// _, err = db.Insert("vaults").Columns("secret").
+	//     Values(xdb.Encrypted[string]{Value: "ghp_secret"}).
+	//     Exec(ctx)
+	//
+	// type Vault struct {
+	//     Secret xdb.Encrypted[string]
+	//     Codes  *xdb.Encrypted[[]string]
+	// }
+	// var v Vault
+	// err = db.Select().From("vaults").One(ctx, &v)
+}
+
+// Example_full_text shows full-text search on PostgreSQL and MySQL.
+func Example_full_text() {
+	search := xdb.FullText{Columns: []string{"title", "body"}, Terms: "golang"}
+	db := exampleDB()
+	sql, args, _ := db.Select("*").From("articles").WhereFullText(search).ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+
+	mysqlDB := xdb.WrapWithDialect(&sqlx.DB{}, xdb.MySQL())
+	sql, args, _ = mysqlDB.Select("*").From("articles").
+		WhereFullText(xdb.FullText{Columns: []string{"title", "body"}, Terms: "+go*", Mode: xdb.Boolean}).
+		OrderByRelevance(xdb.FullText{Columns: []string{"title", "body"}, Terms: "+go*", Mode: xdb.Boolean}).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM articles WHERE (to_tsvector('english', coalesce(("title")::text, '') || ' ' || coalesce(("body")::text, ''))) @@ plainto_tsquery('english', $1)
+	// [golang]
+	// SELECT * FROM articles WHERE match (`title`, `body`) against (? in boolean mode) ORDER BY match (`title`, `body`) against (? in boolean mode) DESC
+	// [+go* +go*]
+}
+
+// Example_vector shows pgvector similarity filtering and ordering.
+func Example_vector() {
+	sql, args, _ := exampleDB().Select("*").From("documents").
+		WhereVectorSimilarTo("embedding", xdb.Vector{0.1, 0.2}, 0.75).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM documents WHERE ("embedding" <=> $1::vector) <= $2 ORDER BY ("embedding" <=> $3::vector)
+	// [[0.1 0.2] 0.25 [0.1 0.2]]
+}

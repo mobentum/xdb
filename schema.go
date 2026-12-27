@@ -52,6 +52,7 @@ const (
 	colJSONB
 	colUUID
 	colBinary
+	colVector
 )
 
 // Column describes a column in a Blueprint and supports fluent modifiers.
@@ -71,6 +72,7 @@ type Column struct {
 	unique      bool
 	index       bool
 	useCurrent  bool
+	dimensions  int
 }
 
 // Constrained starts a foreign key constraint for this column.
@@ -201,6 +203,7 @@ type Blueprint struct {
 	primaries   [][]string
 	uniques     [][]string
 	indexes     [][]string
+	fullTexts   [][]string
 	foreignKeys []*ForeignKey
 	renames     [][2]string
 	drops       []string
@@ -324,6 +327,16 @@ func (b *Blueprint) UUID(name string) *Column { return b.add(&Column{name: name,
 
 // Binary adds a binary column.
 func (b *Blueprint) Binary(name string) *Column { return b.add(&Column{name: name, kind: colBinary}) }
+
+// Vector adds a pgvector vector(dimensions) column (PostgreSQL only).
+func (b *Blueprint) Vector(name string, dimensions int) *Column {
+	return b.add(&Column{name: name, kind: colVector, dimensions: dimensions})
+}
+
+// FullText adds a full-text index over columns created after the table.
+func (b *Blueprint) FullText(columns ...string) {
+	b.fullTexts = append(b.fullTexts, columns)
+}
 
 // Timestamps adds NULLable created_at and updated_at timestamp columns.
 func (b *Blueprint) Timestamps() {
@@ -534,6 +547,14 @@ func (b *Blueprint) columnType(c *Column) (string, error) {
 		default:
 			return "BYTEA", nil
 		}
+	case colVector:
+		if b.dialect.DriverName() != "postgres" {
+			return "", fmt.Errorf("column %q: vector columns are only supported on PostgreSQL/pgvector", c.name)
+		}
+		if c.dimensions <= 0 {
+			return "", fmt.Errorf("column %q: vector dimensions must be positive", c.name)
+		}
+		return fmt.Sprintf("vector(%d)", c.dimensions), nil
 	}
 	return "", fmt.Errorf("unsupported column kind")
 }
@@ -716,6 +737,32 @@ func (s *SchemaBuilder) createStatements(table string, define func(*Blueprint)) 
 			return nil, err
 		}
 		stmts = append(stmts, "CREATE INDEX "+qname+" ON "+qt+" ("+qcols+")")
+	}
+	for _, cols := range b.fullTexts {
+		if len(cols) == 0 {
+			return nil, fmt.Errorf("full-text index columns are required")
+		}
+		name := strings.ReplaceAll(table, ".", "_") + "_" + strings.Join(cols, "_") + "_fulltext_index"
+		qname, err := quoteIdentPath(s.dialect, name)
+		if err != nil {
+			return nil, err
+		}
+		switch s.dialect.DriverName() {
+		case "postgres":
+			vec, err := tsvectorSQL(s.dialect, "english", cols)
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, "CREATE INDEX "+qname+" ON "+qt+" USING GIN ("+vec+")")
+		case "mysql":
+			qcols, err := quoteIdentList(s.dialect, cols)
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, "CREATE FULLTEXT INDEX "+qname+" ON "+qt+" ("+qcols+")")
+		default:
+			return nil, fmt.Errorf("full-text indexes are not supported on SQLite")
+		}
 	}
 	return stmts, nil
 }

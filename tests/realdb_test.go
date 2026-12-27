@@ -1458,3 +1458,97 @@ func TestRealDB_ReadReplicaRouting(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, count)
 }
+
+func TestRealDB_EncryptedColumns(t *testing.T) {
+	enc, err := xdb.NewAESEncrypter([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	db := testDB(t).WithEncrypter(enc)
+	ctx := context.Background()
+	schema := db.Schema()
+
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS encrypted_vaults`)
+	t.Cleanup(func() { _, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS encrypted_vaults`) })
+	require.NoError(t, schema.Create(ctx, "encrypted_vaults", func(b *xdb.Blueprint) {
+		b.ID()
+		b.Text("secret")
+		b.Text("codes").Nullable()
+	}))
+
+	_, err = db.Insert("encrypted_vaults").Columns("secret", "codes").
+		Values(xdb.Encrypted[string]{Value: "ghp_secret"}, &xdb.Encrypted[[]string]{Value: []string{"7f3a", "91c2"}}).
+		Exec(ctx)
+	require.NoError(t, err)
+
+	var stored string
+	require.NoError(t, db.RawOne(ctx, &stored, `SELECT secret FROM encrypted_vaults`))
+	assert.NotEqual(t, "ghp_secret", stored)
+	plain, err := enc.DecryptString(stored)
+	require.NoError(t, err)
+	assert.Equal(t, "ghp_secret", plain)
+
+	type vault struct {
+		ID     int64                    `db:"id"`
+		Secret xdb.Encrypted[string]    `db:"secret"`
+		Codes  *xdb.Encrypted[[]string] `db:"codes"`
+	}
+	var got vault
+	require.NoError(t, db.Select("id", "secret", "codes").From("encrypted_vaults").One(ctx, &got))
+	assert.Equal(t, "ghp_secret", got.Secret.Value)
+	require.NotNil(t, got.Codes)
+	assert.Equal(t, []string{"7f3a", "91c2"}, got.Codes.Value)
+
+	_, err = db.Update("encrypted_vaults").
+		Set("codes", &xdb.Encrypted[[]string]{Value: []string{"new"}}).
+		Where(xdb.Cond.Eq("id", got.ID)).
+		Exec(ctx)
+	require.NoError(t, err)
+
+	var updated vault
+	require.NoError(t, db.Select("id", "secret", "codes").From("encrypted_vaults").One(ctx, &updated))
+	require.NotNil(t, updated.Codes)
+	assert.Equal(t, []string{"new"}, updated.Codes.Value)
+
+	values, err := xdb.Pluck[xdb.Encrypted[string]](ctx, db.Select().From("encrypted_vaults"), "secret")
+	require.NoError(t, err)
+	require.Len(t, values, 1)
+	assert.Equal(t, "ghp_secret", values[0].Value)
+}
+
+func TestRealDB_FullText(t *testing.T) {
+	db := testDB(t)
+	driver := db.Dialect().DriverName()
+	if driver == "sqlite3" {
+		t.Skip("full-text search is not supported on SQLite")
+	}
+	ctx := context.Background()
+	schema := db.Schema()
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS ft_articles`)
+	t.Cleanup(func() { _, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS ft_articles`) })
+
+	require.NoError(t, schema.Create(ctx, "ft_articles", func(b *xdb.Blueprint) {
+		b.ID()
+		b.String("title")
+		b.Text("body")
+		b.FullText("title", "body")
+	}))
+	_, err := db.Insert("ft_articles").Columns("title", "body").
+		Values("Go database guide", "golang sql builders").
+		Values("Cooking", "pasta and tomatoes").
+		Values("Go tips", "goroutines and channels").
+		Exec(ctx)
+	require.NoError(t, err)
+
+	search := xdb.FullText{Columns: []string{"title", "body"}, Terms: "golang"}
+	if driver == "mysql" {
+		search.Mode = xdb.Boolean
+		search.Terms = "+golang"
+	}
+	count, err := db.Select("1").From("ft_articles").WhereFullText(search).Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	var title string
+	err = db.Select("title").From("ft_articles").WhereFullText(search).OrderByRelevance(search).One(ctx, &title)
+	require.NoError(t, err)
+	assert.Equal(t, "Go database guide", title)
+}
