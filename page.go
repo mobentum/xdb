@@ -330,3 +330,18 @@ func CursorPaginate[T any](ctx context.Context, b SelectBuilder, order CursorOrd
 	}
 	return result, nil
 }
+
+// SimplePaginate runs LIMIT/OFFSET pagination without a COUNT query.
+func (b SelectBuilder) SimplePaginate[T any](ctx context.Context, p Page) (*SimplePageResult[T], error) {
+	return SimplePaginate[T](ctx, b, p)
+}
+
+// CursorPaginate runs keyset pagination ordered by order.Column.
+func (b SelectBuilder) CursorPaginate[T any](ctx context.Context, order CursorOrder, size int, cursor string) (*CursorResult[T], error) {
+	return CursorPaginate[T](ctx, b, order, size, cursor)
+}
+
+// PaginateWithCount runs single-query pagination using COUNT(*) OVER().
+func (b SelectBuilder) PaginateWithCount[T any](ctx context.Context, p Page) (*PageResult[T], error) {
+	return PaginateWithCount[T](ctx, b, p)
+}

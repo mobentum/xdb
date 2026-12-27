@@ -118,3 +118,22 @@ func (s *PreparedStmt) Close() error {
 }
 
 var _ = sql.ErrNoRows
+
+// Get executes the prepared statement and scans every row as T.
+func (s *PreparedStmt) Get[T any](ctx context.Context, args ...any) ([]T, error) {
+	var out []T
+	if err := s.All(ctx, &out, args...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// First executes the prepared statement and scans the first row as T.
+func (s *PreparedStmt) First[T any](ctx context.Context, args ...any) (T, error) {
+	var out T
+	if err := s.One(ctx, &out, args...); err != nil {
+		var zero T
+		return zero, err
+	}
+	return out, nil
+}

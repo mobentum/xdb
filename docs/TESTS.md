@@ -77,7 +77,7 @@ Current: **80.4%** statement coverage.
 
 | Package | Files | Coverage |
 |---|---|---|
-| Root (xdb) | predicate.go, sqlbuilder.go, struct.go, db.go, select.go, mutate.go, read.go, tx.go, lock.go, cte.go, page.go, migrate.go, gomigrate.go, schema.go, schema_inspect.go, schema_dump.go, jsonpath.go, encryption.go, search.go, vector.go, prepared.go, tracing.go, generic_methods.go, errors.go, dialect.go | 80.4% |
+| Root (xdb) | predicate.go, sqlbuilder.go, struct.go, db.go, select.go, mutate.go, read.go, tx.go, lock.go, cte.go, page.go, migrate.go, gomigrate.go, schema.go, schema_inspect.go, schema_dump.go, jsonpath.go, encryption.go, search.go, vector.go, prepared.go, tracing.go, errors.go, dialect.go | 80.4% |
 
 Remaining uncovered lines are real-DB-only (`New`, `Ping`, `Migrate*`) or intentionally unexported (`forKeyShare`).
 
