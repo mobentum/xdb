@@ -67,8 +67,8 @@ func TestSelectData_Prefix(t *testing.T) {
 
 func TestSelectData_Prefix_WithArgs(t *testing.T) {
 	sql, args, err := selectData{
-		columns: []string{"*"},
-		from:    "t",
+		columns:    []string{"*"},
+		from:       "t",
 		wherePreds: []Predicate{Cond.Eq("id", 42)},
 		prefixes: []suffixClause{
 			{sql: "WITH cte AS (SELECT * FROM t WHERE x = ?)", args: []any{99}},
@@ -163,8 +163,8 @@ func TestInsertData_ToSQL_Suffix(t *testing.T) {
 
 func TestUpdateData_ToSQL_Basic(t *testing.T) {
 	sql, args, err := updateData{
-		table: "users",
-		sets:  []setItem{{col: "name", val: "Bob"}, {col: "email", val: "b@x.com"}},
+		table:      "users",
+		sets:       []setItem{{col: "name", val: "Bob"}, {col: "email", val: "b@x.com"}},
 		wherePreds: []Predicate{Cond.Eq("id", "123")},
 	}.ToSQL(dollarPlaceholder)
 	require.NoError(t, err)

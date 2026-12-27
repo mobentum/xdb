@@ -41,6 +41,12 @@ func (t *TxDB) Delete(table string) DeleteBuilder {
 	return DeleteBuilder{ec: ec, data: deleteData{table: table}}
 }
 
+func (t *TxDB) UpdateOrInsert(ctx context.Context, table string, attributes, values map[string]any) error {
+	ec := t.ec
+	ec.ext = t.tx
+	return updateOrInsert(ctx, ec, table, attributes, values)
+}
+
 // RawOne executes rawSQL on the transaction and scans a single row into dest.
 func (t *TxDB) RawOne(ctx context.Context, dest any, rawSQL string, args ...any) error {
 	ec := t.ec

@@ -3,6 +3,7 @@ package xdb
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -393,4 +394,45 @@ func (b DeleteBuilder) ToSQL() (string, []any, error) {
 	}
 	sql, args = b.ec.render(sql, args)
 	return sql, args, nil
+}
+
+func updateOrInsert(ctx context.Context, ec execContext, table string, attributes, values map[string]any) error {
+	if len(attributes) == 0 {
+		return fmt.Errorf("updateOrInsert: at least one attribute is required")
+	}
+	keys := make([]string, 0, len(attributes))
+	for k := range attributes {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	existsBuilder := SelectBuilder{ec: ec, data: selectData{columns: []string{"1"}, from: table}}
+	for _, k := range keys {
+		existsBuilder = existsBuilder.Where(Cond.Eq(k, attributes[k]))
+	}
+	exists, err := existsBuilder.Exists(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if len(values) == 0 {
+			return nil
+		}
+		ub := UpdateBuilder{ec: ec, data: updateData{table: table}}
+		for _, k := range keys {
+			ub = ub.Where(Cond.Eq(k, attributes[k]))
+		}
+		_, err := ub.SetMap(values).Exec(ctx)
+		return err
+	}
+
+	row := make(map[string]any, len(attributes)+len(values))
+	for k, v := range attributes {
+		row[k] = v
+	}
+	for k, v := range values {
+		row[k] = v
+	}
+	_, err = (InsertBuilder{ec: ec, data: insertData{table: table}}).SetMap(row).Exec(ctx)
+	return err
 }

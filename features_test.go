@@ -224,3 +224,56 @@ func TestSelectBuilder_ColumnsReselect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "SELECT name FROM users", sql)
 }
+
+func TestSelectBuilder_TypedJoins(t *testing.T) {
+	base := SelectBuilder{data: selectData{columns: []string{"*"}, from: "orders"}}
+
+	sql, _, err := base.JoinOn("users", "users.id", "=", "orders.user_id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM orders JOIN users ON users.id = orders.user_id", sql)
+
+	sql, _, err = base.LeftJoinOn("users", "users.id", "=", "orders.user_id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM orders LEFT JOIN users ON users.id = orders.user_id", sql)
+
+	sql, _, err = base.RightJoinOn("users", "users.id", "=", "orders.user_id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM orders RIGHT JOIN users ON users.id = orders.user_id", sql)
+
+	sql, _, err = base.RightJoin("users u ON u.id = orders.user_id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM orders RIGHT JOIN users u ON u.id = orders.user_id", sql)
+
+	sql, _, err = base.CrossJoin("products").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM orders CROSS JOIN products", sql)
+}
+
+func TestTranslateError_Sentinels(t *testing.T) {
+	tests := []struct {
+		msg  string
+		want error
+	}{
+		{"duplicate key value violates unique constraint", ErrDuplicateKey},
+		{"violates foreign key constraint", ErrForeignKeyViolation},
+		{"deadlock detected", ErrSerialization},
+		{"Deadlock found when trying to get lock", ErrDeadlock},
+		{"canceling statement due to lock timeout", ErrLockTimeout},
+		{"Lock wait timeout exceeded", ErrLockTimeout},
+		{"database is locked", ErrLockTimeout},
+		{"CHECK constraint failed: price >= 0", ErrCheckViolation},
+		{"violates check constraint", ErrCheckViolation},
+		{"NOT NULL constraint failed: users.name", ErrNotNullViolation},
+		{"Column 'name' cannot be null", ErrNotNullViolation},
+		{"connection refused", ErrConnection},
+		{"driver: bad connection", ErrConnection},
+	}
+	for _, tt := range tests {
+		err := translateError(errorString(tt.msg))
+		assert.ErrorIs(t, err, tt.want, tt.msg)
+	}
+}
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }

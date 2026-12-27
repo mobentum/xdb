@@ -417,8 +417,8 @@ func Example_allow_sort() {
 	sql, _, _ := db.Select("id", "name", "email").
 		From("users").
 		AllowSort("name", "email", "created_at").
-		OrderBy("name", xdb.ASC).        // allowed: in whitelist
-		OrderBy("password", xdb.DESC).   // rejected: not in whitelist
+		OrderBy("name", xdb.ASC).      // allowed: in whitelist
+		OrderBy("password", xdb.DESC). // rejected: not in whitelist
 		ToSQL()
 	fmt.Println(sql)
 	// Output:

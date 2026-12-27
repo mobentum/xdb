@@ -31,7 +31,7 @@ type LockBuilder struct {
 	tables   []string
 }
 
-func ForUpdate() LockBuilder     { return LockBuilder{strength: LockUpdate} }
+func ForUpdate() LockBuilder      { return LockBuilder{strength: LockUpdate} }
 func ForNoKeyUpdate() LockBuilder { return LockBuilder{strength: LockNoKeyUpdate} }
 func ForShare() LockBuilder       { return LockBuilder{strength: LockShare} }
 func forKeyShare() LockBuilder    { return LockBuilder{strength: LockKeyShare} }

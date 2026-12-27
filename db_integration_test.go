@@ -724,3 +724,151 @@ func TestIntegration_Aggregates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 50, max)
 }
+
+func TestIntegration_CountDistinct(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectQuery(`SELECT COUNT\(DISTINCT email\) FROM users WHERE active = \$1`).
+		WithArgs(true).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+
+	n, err := d.Select("id").From("users").Where(xdb.Cond.Eq("active", true)).CountDistinct(context.Background(), "email")
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+}
+
+func TestIntegration_UpdateOrInsert_Update(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM users WHERE email = \$1\)`).
+		WithArgs("a@x.com").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectExec(`UPDATE users SET name = \$1 WHERE email = \$2`).
+		WithArgs("Alice", "a@x.com").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	err := d.UpdateOrInsert(ctx, "users", map[string]any{"email": "a@x.com"}, map[string]any{"name": "Alice"})
+	require.NoError(t, err)
+}
+
+func TestIntegration_UpdateOrInsert_Insert(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM users WHERE email = \$1\)`).
+		WithArgs("new@x.com").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectExec(`INSERT INTO users \(email,name\) VALUES \(\$1,\$2\)`).
+		WithArgs("new@x.com", "New").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	err := d.UpdateOrInsert(ctx, "users", map[string]any{"email": "new@x.com"}, map[string]any{"name": "New"})
+	require.NoError(t, err)
+}
+
+func TestIntegration_UpdateOrInsert_ExistsWithoutValues(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM users WHERE id = \$1\)`).
+		WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+
+	err := d.UpdateOrInsert(context.Background(), "users", map[string]any{"id": "u1"}, nil)
+	require.NoError(t, err)
+}
+
+func TestIntegration_UpdateOrInsert_NoAttributes(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	err := d.UpdateOrInsert(context.Background(), "users", nil, map[string]any{"name": "Alice"})
+	require.Error(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Chunk(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	type User struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	mock.ExpectQuery(`SELECT id, name FROM users ORDER BY id ASC LIMIT 2 OFFSET 0`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("1", "A").AddRow("2", "B"))
+	mock.ExpectQuery(`SELECT id, name FROM users ORDER BY id ASC LIMIT 2 OFFSET 2`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("3", "C").AddRow("4", "D"))
+	mock.ExpectQuery(`SELECT id, name FROM users ORDER BY id ASC LIMIT 2 OFFSET 4`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("5", "E"))
+
+	var got []string
+	for rows, err := range xdb.Chunk[User](ctx, d.Select("id", "name").From("users").OrderBy("id", xdb.ASC), 2) {
+		require.NoError(t, err)
+		for _, u := range rows {
+			got = append(got, u.ID)
+		}
+	}
+	assert.Equal(t, []string{"1", "2", "3", "4", "5"}, got)
+}
+
+func TestIntegration_Chunk_StopsEarly(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	type User struct {
+		ID string `db:"id"`
+	}
+	mock.ExpectQuery(`SELECT id FROM users ORDER BY id ASC LIMIT 2 OFFSET 0`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("1").AddRow("2"))
+
+	count := 0
+	for _, err := range xdb.Chunk[User](ctx, d.Select("id").From("users").OrderBy("id", xdb.ASC), 2) {
+		require.NoError(t, err)
+		count++
+		break
+	}
+	assert.Equal(t, 1, count)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Chunk_InvalidSize(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	var gotErr error
+	for _, err := range xdb.Chunk[struct {
+		ID string `db:"id"`
+	}](context.Background(), d.Select("id").From("users"), 0) {
+		gotErr = err
+	}
+	require.Error(t, gotErr)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Lazy(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	type User struct {
+		ID string `db:"id"`
+	}
+	mock.ExpectQuery(`SELECT id FROM users ORDER BY id ASC LIMIT 2 OFFSET 0`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("1").AddRow("2"))
+	mock.ExpectQuery(`SELECT id FROM users ORDER BY id ASC LIMIT 2 OFFSET 2`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("3"))
+
+	var got []string
+	for u, err := range xdb.Lazy[User](ctx, d.Select("id").From("users").OrderBy("id", xdb.ASC), 2) {
+		require.NoError(t, err)
+		got = append(got, u.ID)
+	}
+	assert.Equal(t, []string{"1", "2", "3"}, got)
+}

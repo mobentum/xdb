@@ -14,7 +14,7 @@ import (
 
 // DBConfig holds connection-pool settings passed to New.
 type DBConfig struct {
-	Driver          string        // "postgres" (default), "mysql", "sqlite3"
+	Driver          string // "postgres" (default), "mysql", "sqlite3"
 	DSN             string
 	MaxOpenConns    int
 	MaxIdleConns    int
@@ -187,8 +187,8 @@ type DB struct {
 	pf         placeholderFormat
 	logger     *slog.Logger
 	logQueries bool
-	dsn        string     // stored for migration support
-	txOverride *sqlx.Tx  // when set, queries use this tx instead of the pool
+	dsn        string   // stored for migration support
+	txOverride *sqlx.Tx // when set, queries use this tx instead of the pool
 }
 
 // WithTx returns a copy of DB that routes all queries through the given transaction.
@@ -322,6 +322,10 @@ func (d *DB) Update(table string) UpdateBuilder {
 // Delete starts a DELETE builder for the given table.
 func (d *DB) Delete(table string) DeleteBuilder {
 	return DeleteBuilder{ec: d.ec(), data: deleteData{table: table}}
+}
+
+func (d *DB) UpdateOrInsert(ctx context.Context, table string, attributes, values map[string]any) error {
+	return updateOrInsert(ctx, d.ec(), table, attributes, values)
 }
 
 // ── Transaction ──────────────────────────────────────────────

@@ -88,8 +88,30 @@ func (d selectData) Join(expr string) selectData {
 	return d
 }
 
+func (d selectData) JoinOn(table, first, operator, second string) selectData {
+	return d.Join(table + " ON " + first + " " + operator + " " + second)
+}
+
 func (d selectData) LeftJoin(expr string) selectData {
 	d.joins = append(d.joins, joinClause{joinType: "LEFT JOIN", expr: expr})
+	return d
+}
+
+func (d selectData) LeftJoinOn(table, first, operator, second string) selectData {
+	return d.LeftJoin(table + " ON " + first + " " + operator + " " + second)
+}
+
+func (d selectData) RightJoin(expr string) selectData {
+	d.joins = append(d.joins, joinClause{joinType: "RIGHT JOIN", expr: expr})
+	return d
+}
+
+func (d selectData) RightJoinOn(table, first, operator, second string) selectData {
+	return d.RightJoin(table + " ON " + first + " " + operator + " " + second)
+}
+
+func (d selectData) CrossJoin(table string) selectData {
+	d.joins = append(d.joins, joinClause{joinType: "CROSS JOIN", expr: table})
 	return d
 }
 

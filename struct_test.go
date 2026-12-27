@@ -36,7 +36,7 @@ type structWithUnexported struct {
 }
 
 type structWithNull struct {
-	ID    string      `db:"id"`
+	ID    string         `db:"id"`
 	Email sql.NullString `db:"email"`
 }
 
@@ -191,13 +191,13 @@ func TestUpdateBuilder_Struct_SkipsZero(t *testing.T) {
 }
 
 type structComplex struct {
-	ID        string          `db:"id"`
-	Name      string          `db:"name"`
-	Email     string          `db:"email"`
-	Age       int             `db:"age"`
-	Active    bool            `db:"active"`
-	NullField sql.NullString  `db:"null_field"`
-	SkipMe    string          `db:"-"`
+	ID        string         `db:"id"`
+	Name      string         `db:"name"`
+	Email     string         `db:"email"`
+	Age       int            `db:"age"`
+	Active    bool           `db:"active"`
+	NullField sql.NullString `db:"null_field"`
+	SkipMe    string         `db:"-"`
 	ignored   string
 }
 
@@ -228,9 +228,9 @@ func TestColumnTags_Complex(t *testing.T) {
 
 func TestColumnTags_MultiLevelEmbed(t *testing.T) {
 	v := structWithMultiLevelEmbed{
-		structBasic:   structBasic{ID: "u1", Name: "A", Email: "a@x.com"},
+		structBasic:          structBasic{ID: "u1", Name: "A", Email: "a@x.com"},
 		structEmbeddedLevel2: structEmbeddedLevel2{Score: 99.5},
-		Extra: "x",
+		Extra:                "x",
 	}
 	cols := columnTags(v)
 	assert.Equal(t, []string{"id", "name", "email", "score", "extra"}, cols)

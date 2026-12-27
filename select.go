@@ -52,8 +52,33 @@ func (b SelectBuilder) Join(expr string) SelectBuilder {
 	return b
 }
 
+func (b SelectBuilder) JoinOn(table, first, operator, second string) SelectBuilder {
+	b.data = b.data.JoinOn(table, first, operator, second)
+	return b
+}
+
 func (b SelectBuilder) LeftJoin(expr string) SelectBuilder {
 	b.data = b.data.LeftJoin(expr)
+	return b
+}
+
+func (b SelectBuilder) LeftJoinOn(table, first, operator, second string) SelectBuilder {
+	b.data = b.data.LeftJoinOn(table, first, operator, second)
+	return b
+}
+
+func (b SelectBuilder) RightJoin(expr string) SelectBuilder {
+	b.data = b.data.RightJoin(expr)
+	return b
+}
+
+func (b SelectBuilder) RightJoinOn(table, first, operator, second string) SelectBuilder {
+	b.data = b.data.RightJoinOn(table, first, operator, second)
+	return b
+}
+
+func (b SelectBuilder) CrossJoin(table string) SelectBuilder {
+	b.data = b.data.CrossJoin(table)
 	return b
 }
 
@@ -266,6 +291,25 @@ func (b SelectBuilder) Count(ctx context.Context) (int, error) {
 	var n int
 	if err := b.ec.ext.GetContext(ctx, &n, query, args...); err != nil {
 		return 0, b.ec.wrapErr("select.Count", err, query, args)
+	}
+	return n, nil
+}
+
+func (b SelectBuilder) CountDistinct(ctx context.Context, column string) (int, error) {
+	d := b.data
+	d.columns = []string{"COUNT(DISTINCT " + column + ")"}
+	d.orderBy = nil
+	d.limit = nil
+	d.offset = nil
+	q := SelectBuilder{ec: b.ec, data: d, ctes: b.ctes, allowSort: b.allowSort}
+	query, args, err := q.ToSQL()
+	if err != nil {
+		return 0, fmt.Errorf("select.CountDistinct build: %w", err)
+	}
+	b.ec.log(ctx, "select.CountDistinct", query, args)
+	var n int
+	if err := b.ec.ext.GetContext(ctx, &n, query, args...); err != nil {
+		return 0, b.ec.wrapErr("select.CountDistinct", err, query, args)
 	}
 	return n, nil
 }

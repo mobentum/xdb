@@ -25,6 +25,16 @@ var (
 	// (deadlock, serialization failure, etc.).
 	ErrSerialization = errors.New("serialization failure")
 
+	ErrDeadlock = ErrSerialization
+
+	ErrLockTimeout = errors.New("lock timeout")
+
+	ErrCheckViolation = errors.New("check violation")
+
+	ErrNotNullViolation = errors.New("not null violation")
+
+	ErrConnection = errors.New("connection failure")
+
 	// ErrMissingWhereClause is returned when a DELETE has no WHERE clause.
 	ErrMissingWhereClause = errors.New("missing WHERE clause")
 )
@@ -63,6 +73,22 @@ func translateError(err error) error {
 	if containsAny(s, "could not serialize access", "deadlock detected",
 		"Deadlock found", "serialization failure") {
 		return ErrSerialization
+	}
+	if containsAny(s, "check constraint", "CHECK constraint failed",
+		"violates check constraint") {
+		return ErrCheckViolation
+	}
+	if containsAny(s, "not-null constraint", "NOT NULL constraint failed",
+		"cannot be null") {
+		return ErrNotNullViolation
+	}
+	if containsAny(s, "lock timeout", "Lock wait timeout", "canceling statement due to lock timeout",
+		"database is locked", "database is busy", "database table is locked") {
+		return ErrLockTimeout
+	}
+	if containsAny(s, "connection refused", "connection reset", "broken pipe",
+		"bad connection", "server closed the connection", "connection timed out") {
+		return ErrConnection
 	}
 
 	return err
