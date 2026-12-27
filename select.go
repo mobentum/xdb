@@ -83,17 +83,20 @@ func (b SelectBuilder) CrossJoin(table string) SelectBuilder {
 }
 
 func (b SelectBuilder) JoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
-	b.data = b.data.JoinSub(sub.data, alias, first, operator, second)
+	sql, args := compileSubSelect(sub)
+	b.data = b.data.joinSubSQL("JOIN", sql, alias, first, operator, second, args)
 	return b
 }
 
 func (b SelectBuilder) LeftJoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
-	b.data = b.data.LeftJoinSub(sub.data, alias, first, operator, second)
+	sql, args := compileSubSelect(sub)
+	b.data = b.data.joinSubSQL("LEFT JOIN", sql, alias, first, operator, second, args)
 	return b
 }
 
 func (b SelectBuilder) RightJoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
-	b.data = b.data.RightJoinSub(sub.data, alias, first, operator, second)
+	sql, args := compileSubSelect(sub)
+	b.data = b.data.joinSubSQL("RIGHT JOIN", sql, alias, first, operator, second, args)
 	return b
 }
 

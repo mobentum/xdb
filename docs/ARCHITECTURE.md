@@ -81,9 +81,13 @@ SELECT cols FROM table
 
 ### 3. Predicate system (`predicate.go`)
 
-The `Predicate` interface with 16 concrete types (`eqPred`, `gtPred`, `andPred`, `orPred`, etc.) renders SQL conditions from the Cond builder. All types are plain structs — zero reflection.
+The `Predicate` interface renders SQL conditions from the `Cond` builder: comparisons, `In`/`NotIn`, `Between`/`NotBetween`, `Like`/`ILike`/`NotLike`, `IsNull`, `Search`, `Raw`, JSONB/array operators, `Column` comparisons, and `Exists`/`InSubquery` (with `Not` variants). Subquery predicates are compiled through `compileSubSelect` so nested builders and their `WITH` clauses and arguments are flattened into the outer query with correct placeholder ordering. All predicate types are plain structs — zero reflection.
 
-### 4. Shared execution context (`db.go`)
+### 4. Conflict helpers and update-or-insert (`mutate.go`, `db.go`, `tx.go`)
+
+`OnConflictDoNothing(cols...)` and `OnConflictDoUpdate(conflictCols, updateCols...)` are dialect-aware shorthands over the raw `OnConflict` escape hatch: PostgreSQL/SQLite emit `ON CONFLICT ... DO NOTHING` / `DO UPDATE SET col = EXCLUDED.col`, while MySQL emits `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE col = VALUES(col)`. When `updateCols` is omitted, `OnConflictDoUpdate` derives update columns from the inserted columns excluding the conflict target. `InsertGetID` uses `RETURNING` on PostgreSQL and `LastInsertId` on MySQL/SQLite. `UpdateOrInsert` is an explicit exists-check followed by update or insert (attribute keys sorted for deterministic SQL); it is not atomic under concurrent writers.
+
+### 5. Shared execution context (`db.go`)
 
 The `execContext` struct carries all execution dependencies shared by every builder:
 
@@ -114,7 +118,7 @@ func (t *TxDB) Select(cols ...string) SelectBuilder {
 
 ### 6. Dialect system (`dialect.go`)
 
-Each dialect implements `Placeholder()` (dollar vs question), `ILike` (native vs LOWER()), `SupportsReturning`, `SupportsOnConflict`, and `QuoteIdent`. Currently supports **PostgreSQL**, **MySQL/MariaDB**, and **SQLite**.
+Each dialect implements `Placeholder()` (dollar vs question), `ILike` (native vs LOWER()), `SupportsReturning`, `SupportsOnConflict`, and `QuoteIdent`. Currently supports **PostgreSQL**, **MySQL/MariaDB**, and **SQLite** (`SupportsOnConflict` is true for all three).
 
 ### 7. Dialect-aware render step (`db.go`)
 
@@ -141,7 +145,7 @@ active := base.Where(Cond.Eq("active", true))    // original unchanged
 
 ## Error handling
 
-Execution errors are wrapped in `QueryError` which includes the SQL and args:
+Execution errors are wrapped in `QueryError` which includes the SQL and args. `translateError` maps driver-specific error strings to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization` / `ErrDeadlock`, `ErrLockTimeout`, `ErrCheckViolation`, `ErrNotNullViolation`, and `ErrConnection`.
 
 ```go
 type QueryError struct {
@@ -152,7 +156,7 @@ type QueryError struct {
 }
 ```
 
-Always use `errors.Is`/`errors.As` to inspect. The sentinel errors `ErrNotFound` (One finds no row) and `ErrNoRows` (ExecMustAffect hits zero rows) are the only direct comparisons.
+Always use `errors.Is`/`errors.As` to inspect. `ErrNotFound` (One finds no row) and `ErrNoRows` (ExecMustAffect hits zero rows) are direct sentinel comparisons; driver-originated errors are matched to sentinels by `translateError` and wrapped in `QueryError`.
 
 ## Dependencies
 

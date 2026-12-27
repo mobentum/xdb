@@ -23,7 +23,7 @@ go test -run=Example -v
 
 - **Fluent immutable builders** — every chain method returns a new copy; fork freely
 - **Multi-dialect** — PostgreSQL (`$N`), MySQL/SQLite (`?`), dialect-aware ON CONFLICT / ON DUPLICATE KEY, and a dialect-aware render step (ILIKE → `LOWER() LIKE` on MySQL, plain `LIKE` on SQLite)
-- **Error translation** — driver errors mapped to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization`
+- **Error translation** — driver errors mapped to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization` / `ErrDeadlock`, `ErrLockTimeout`, `ErrCheckViolation`, `ErrNotNullViolation`, `ErrConnection`
 - **Observability** — configurable structured logging via `slog`, errors include SQL and args via `QueryError`
 - **Locking** — `ForUpdate().SkipLocked()`, `ForShare().NoWait()`, `Of(tables...)`
 - **Pagination** — `Paginate[T]` (2 round-trips) and `PaginateWithCount[T]` (1 round-trip via `COUNT(*) OVER()`)
@@ -34,6 +34,15 @@ go test -run=Example -v
 - **Window functions** — `RowNumber().Over().PartitionBy(...).OrderBy(...).As(alias)` and more
 - **JSONB / array operators** — `Cond.JsonContains`, `Cond.JsonHasKey`, `Cond.ArrayOverlaps`, `Cond.ArrayContains`
 - **Batch inserts** — `InsertBuilder.BatchSize(n)` splits multi-row inserts into chunks
+- **Typed conflict helpers** — `OnConflictDoNothing(cols...)` and `OnConflictDoUpdate(conflictCols, updateCols...)` render `ON CONFLICT` on PostgreSQL/SQLite and `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` on MySQL
+- **Generated IDs & update-or-insert** — `InsertGetID()` / `InsertGetIDColumn(col)` and `DB.UpdateOrInsert(ctx, table, attributes, values)`
+- **Arithmetic updates** — `UpdateBuilder.Increment(col, by)` and `Decrement(col, by)`
+- **Read helpers** — `Value[T]`, `Pluck[T]`, `Sum[A]`, `Avg`, `Min`, `Max`, and `SelectBuilder.CountDistinct`
+- **Chunked streaming** — `Chunk[T]` and `Lazy[T]` iterate large result sets with LIMIT/OFFSET pages
+- **Typed & subquery joins** — `JoinOn`, `LeftJoinOn`, `RightJoinOn`, `CrossJoin`, `JoinSub`, `LeftJoinSub`, `RightJoinSub`
+- **Subquery predicates** — `Cond.Exists`, `Cond.NotExists`, `Cond.InSubquery`, `Cond.NotInSubquery`
+- **More predicates** — `Cond.NotIn`, `Cond.NotLike`, `Cond.NotBetween`, validated `Cond.Column`
+- **Select-list control** — `Distinct`, `Columns`, `Reselect`
 - **Migrations** — `MigrateUp`, `MigrateDown`, `MigrateTo`, `MigrateStep` via `golang-migrate`
 - **Conditional Where** — `WhereIf(cond, pred)` for dynamic filters
 - **Sort whitelist** — `AllowSort(cols...)` prevents ORDER BY injection
@@ -134,18 +143,29 @@ db.Select("*").From("users").OrderBy("name", ASC).All(ctx, &users)
 db.Select("*").From("users").Count(ctx)
 db.Select("1").From("users").Where(Cond.Eq("email", e)).Exists(ctx)
 db.Select("*").FromSubquery(inner, "sub").All(ctx, &results)
+db.Select("email").From("users").Distinct().All(ctx, &results)
+db.Select("id").From("users").Columns("name", "email").Reselect("name").All(ctx, &results)
+db.Select("*").From("orders").
+    JoinOn("users", "users.id", "=", "orders.user_id").
+    LeftJoinSub(totals, "t", "t.user_id", "=", "users.id").All(ctx, &orders)
 active.Union(archived).OrderBy("name", ASC).All(ctx, &results)
 
 // INSERT
 db.Insert("users").Columns("id", "name").Values(id, name).Exec(ctx)
 db.Insert("users").Columns("id", "name").Values(id, name).Returning("id").One(ctx, &u)
+db.Insert("users").Columns("id", "name").Values(id, name).InsertGetID(ctx)
 db.Insert("users").SetMap(m).OnConflict("(id) DO UPDATE SET name = EXCLUDED.name").Exec(ctx)
+db.Insert("users").Columns("id", "name").Values(id, name).OnConflictDoNothing("id").Exec(ctx)
+db.Insert("users").Columns("id", "name").Values(id, name).OnConflictDoUpdate([]string{"id"}).Exec(ctx)
 db.Insert("users").Values("1", "A").Values("2", "B").BatchSize(100).Exec(ctx)
+db.UpdateOrInsert(ctx, "users", map[string]any{"email": e}, map[string]any{"name": "Alice"})
 
 // UPDATE
 db.Update("users").Set("name", "Bob").Where(Cond.Eq("id", id)).Exec(ctx)
 db.Update("users").Set("name", "Bob").ExecMustAffect(ctx)
 db.Update("products").SetExpr("price", "price * ?", 1.10).Exec(ctx)
+db.Update("accounts").Increment("balance", 100).Where(Cond.Eq("id", id)).Exec(ctx)
+db.Update("accounts").Decrement("attempts", 1).Where(Cond.Eq("id", id)).Exec(ctx)
 
 // DELETE
 db.Delete("users").Where(Cond.Eq("id", id)).Exec(ctx)
@@ -161,6 +181,18 @@ db.Tx(ctx, func(tx *xdb.TxDB) error {
 // Pagination
 result, _ := xdb.Paginate[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
 result, _ := xdb.PaginateWithCount[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
+
+// Read helpers & chunking
+name, _ := xdb.Value[string](ctx, db.Select().From("users").Where(Cond.Eq("id", id)), "name")
+names, _ := xdb.Pluck[string](ctx, db.Select().From("users").OrderBy("name", ASC), "name")
+total, _ := xdb.Sum[int](ctx, db.Select().From("orders"), "amount")
+unique, _ := db.Select().From("users").CountDistinct(ctx, "email")
+for rows, err := range xdb.Chunk[User](ctx, db.Select().From("users").OrderBy("id", ASC), 500) {
+    _ = rows; _ = err
+}
+for user, err := range xdb.Lazy[User](ctx, db.Select().From("users").OrderBy("id", ASC), 500) {
+    _ = user; _ = err
+}
 
 // Locking
 db.Select("*").From("orders").Lock(ForUpdate().SkipLocked()).All(ctx, &orders)
@@ -178,8 +210,10 @@ db.MigrateUp(embedFS, "migrations")
 
 // Conditions
 Cond.Eq, Cond.NotEq, Cond.Gt, Cond.Lt, Cond.GtOrEq, Cond.LtOrEq
-Cond.Like, Cond.ILike, Cond.IsNull, Cond.IsNotNull
-Cond.In, Cond.Between, Cond.Search, Cond.Raw
+Cond.Like, Cond.ILike, Cond.NotLike, Cond.IsNull, Cond.IsNotNull
+Cond.In, Cond.NotIn, Cond.Between, Cond.NotBetween, Cond.Search, Cond.Raw
+Cond.Column("updated_at", ">", "created_at")
+Cond.Exists(sub), Cond.NotExists(sub), Cond.InSubquery("id", sub), Cond.NotInSubquery("id", sub)
 Cond.JsonContains, Cond.JsonHasKey
 Cond.ArrayOverlaps, Cond.ArrayContains
 Cond.And(preds...), Cond.Or(preds...)
@@ -188,6 +222,10 @@ Cond.And(preds...), Cond.Or(preds...)
 err := db.Insert("users").Columns("email").Values("dupe@x.com").Exec(ctx)
 if errors.Is(err, xdb.ErrDuplicateKey) { /* handle gracefully */ }
 if errors.Is(err, xdb.ErrForeignKeyViolation) { /* handle gracefully */ }
+if errors.Is(err, xdb.ErrSerialization) { /* retry */ }
+if errors.Is(err, xdb.ErrLockTimeout) { /* retry */ }
+if errors.Is(err, xdb.ErrCheckViolation) { /* handle constraint */ }
+if errors.Is(err, xdb.ErrNotNullViolation) { /* handle constraint */ }
 
 // Raw SQL
 db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
@@ -202,3 +240,5 @@ db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
 | SQLite | `?` | ✅ (≥ 3.35) | `mattn/go-sqlite3` or `modernc.org/sqlite` |
 
 All three dialects are exercised against real databases in CI (sqlite3, postgres:16, mysql:8) and locally via `tests/docker-compose.yml`. MySQL migrations via golang-migrate require a DSN with `multiStatements=true`; see `make test-realdb-mysql`. For the `WrapWithDialect` escape hatch, use the exported dialect constructors `xdb.Postgres()`, `xdb.MySQL()`, `xdb.SQLite()`.
+
+`InsertGetID` uses `RETURNING id` on PostgreSQL and `LastInsertId` on MySQL/SQLite; use `InsertGetIDColumn(ctx, column)` when the generated key is not named `id`. `UpdateOrInsert` checks existence before writing, so concurrent callers can race; prefer `OnConflictDoUpdate` with a unique index when atomic deduplication is required.

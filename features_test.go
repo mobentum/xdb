@@ -353,3 +353,26 @@ func TestSelectBuilder_SubqueryPredicatesPostgresNumbering(t *testing.T) {
 	assert.Equal(t, "SELECT * FROM users WHERE EXISTS (SELECT 1 FROM orders WHERE user_id = $1) AND active = $2", sql)
 	assert.Equal(t, []any{"u1", true}, args)
 }
+
+func TestSelectBuilder_SubqueryHelpersIncludeCTE(t *testing.T) {
+	ec := execContext{driverName: "postgres", pf: dollarPlaceholder}
+	sub := SelectBuilder{
+		data: selectData{columns: []string{"id"}, from: "recent"},
+		ctes: []CTE{{name: "recent", sql: "SELECT id FROM users WHERE active = ?", args: []any{true}}},
+	}
+	outer := SelectBuilder{ec: ec, data: selectData{columns: []string{"*"}, from: "orders"}}
+
+	sql, args, err := outer.JoinSub(sub, "r", "r.id", "=", "orders.user_id").ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM orders JOIN (WITH recent AS (SELECT id FROM users WHERE active = $1) SELECT id FROM recent) AS r ON r.id = orders.user_id", sql)
+	assert.Equal(t, []any{true}, args)
+
+	sql, args, err = SelectBuilder{ec: ec, data: selectData{
+		columns:    []string{"*"},
+		from:       "users",
+		wherePreds: []Predicate{Cond.Exists(sub), Cond.Eq("active", true)},
+	}}.ToSQL()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT * FROM users WHERE EXISTS (WITH recent AS (SELECT id FROM users WHERE active = $1) SELECT id FROM recent) AND active = $2", sql)
+	assert.Equal(t, []any{true, true}, args)
+}

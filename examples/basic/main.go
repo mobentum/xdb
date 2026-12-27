@@ -131,6 +131,92 @@ func main() {
 	}
 	fmt.Printf("    %+v\n", updated)
 
+	// ── Upsert (typed conflict helper) ──────────────────
+
+	fmt.Println("\n==> Upserting user u2...")
+	_, err = db.Insert("users").Columns("id", "name", "age", "email").
+		Values("u2", "Bob Upserted", 26, "bob@example.com").
+		OnConflictDoUpdate([]string{"id"}).
+		Exec(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("    ok")
+
+	// ── UpdateOrInsert ──────────────────────────────────
+
+	fmt.Println("\n==> UpdateOrInsert user u3...")
+	err = db.UpdateOrInsert(ctx,
+		"users",
+		map[string]any{"email": "cara@example.com"},
+		map[string]any{"id": "u3", "name": "Cara", "age": 22},
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	err = db.UpdateOrInsert(ctx,
+		"users",
+		map[string]any{"email": "cara@example.com"},
+		map[string]any{"name": "Cara Updated"},
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var cara User
+	err = db.Select("id", "name", "age", "email").From("users").
+		Where(xdb.Cond.Eq("id", "u3")).
+		One(ctx, &cara)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("    %+v\n", cara)
+
+	// ── Increment / Decrement ───────────────────────────
+
+	fmt.Println("\n==> Increment / Decrement age...")
+	_, err = db.Update("users").Increment("age", 1).Where(xdb.Cond.Eq("id", "u1")).Exec(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_, err = db.Update("users").Decrement("age", 1).Where(xdb.Cond.Eq("id", "u1")).Exec(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("    ok")
+
+	// ── Value / Pluck ───────────────────────────────────
+
+	fmt.Println("\n==> Value and Pluck...")
+	aliceName, err := xdb.Value[string](ctx,
+		db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")), "name")
+	if err != nil {
+		log.Fatal(err)
+	}
+	names, err := xdb.Pluck[string](ctx,
+		db.Select().From("users").OrderBy("name", xdb.ASC), "name")
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("    u1 name: %s; all names: %v\n", aliceName, names)
+
+	// ── Chunk / Lazy ────────────────────────────────────
+
+	fmt.Println("\n==> Chunked and lazy iteration...")
+	for rows, err := range xdb.Chunk[User](ctx,
+		db.Select("id", "name", "age").From("users").OrderBy("id", xdb.ASC), 2) {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("    chunk of %d: %v\n", len(rows), namesOf(rows))
+	}
+	for u, err := range xdb.Lazy[User](ctx,
+		db.Select("id", "name", "age").From("users").OrderBy("id", xdb.ASC), 2) {
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("    lazy user: %s\n", u.Name)
+	}
+
 	// ── Transaction ─────────────────────────────────────
 
 	fmt.Println("\n==> Transaction (insert + rollback)...")
@@ -201,4 +287,12 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Println("    ok")
+}
+
+func namesOf(users []User) []string {
+	names := make([]string, len(users))
+	for i, u := range users {
+		names[i] = u.Name
+	}
+	return names
 }

@@ -187,38 +187,32 @@ func (p notBetweenPred) ToSQL() (string, []any, error) {
 }
 
 type existsPred struct {
-	sub selectData
-	not bool
+	sql  string
+	args []any
+	not  bool
 }
 
 func (p existsPred) ToSQL() (string, []any, error) {
-	sql, args, err := p.sub.ToSQL(questionPlaceholder)
-	if err != nil {
-		return "", nil, err
-	}
 	op := "EXISTS"
 	if p.not {
 		op = "NOT EXISTS"
 	}
-	return op + " (" + sql + ")", args, nil
+	return op + " (" + p.sql + ")", p.args, nil
 }
 
 type inSubqueryPred struct {
-	col string
-	sub selectData
-	not bool
+	col  string
+	sql  string
+	args []any
+	not  bool
 }
 
 func (p inSubqueryPred) ToSQL() (string, []any, error) {
-	sql, args, err := p.sub.ToSQL(questionPlaceholder)
-	if err != nil {
-		return "", nil, err
-	}
 	op := " IN ("
 	if p.not {
 		op = " NOT IN ("
 	}
-	return p.col + op + sql + ")", args, nil
+	return p.col + op + p.sql + ")", p.args, nil
 }
 
 type columnComparePred struct {
@@ -353,15 +347,21 @@ func (condBuilder) NotBetween(col string, lo, hi any) Predicate {
 func (condBuilder) Column(left, op, right string) Predicate {
 	return columnComparePred{left: left, op: op, right: right}
 }
-func (condBuilder) Exists(sub SelectBuilder) Predicate { return existsPred{sub: sub.data} }
+func (condBuilder) Exists(sub SelectBuilder) Predicate {
+	sql, args := compileSubSelect(sub)
+	return existsPred{sql: sql, args: args}
+}
 func (condBuilder) NotExists(sub SelectBuilder) Predicate {
-	return existsPred{sub: sub.data, not: true}
+	sql, args := compileSubSelect(sub)
+	return existsPred{sql: sql, args: args, not: true}
 }
 func (condBuilder) InSubquery(col string, sub SelectBuilder) Predicate {
-	return inSubqueryPred{col: col, sub: sub.data}
+	sql, args := compileSubSelect(sub)
+	return inSubqueryPred{col: col, sql: sql, args: args}
 }
 func (condBuilder) NotInSubquery(col string, sub SelectBuilder) Predicate {
-	return inSubqueryPred{col: col, sub: sub.data, not: true}
+	sql, args := compileSubSelect(sub)
+	return inSubqueryPred{col: col, sql: sql, args: args, not: true}
 }
 func (condBuilder) Raw(sql string, args ...any) Predicate { return exprPred{sql: sql, args: args} }
 

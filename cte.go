@@ -90,3 +90,12 @@ func prependWithClause(withClause string, withArgs []any, mainSQL string, mainAr
 
 	return withClause + mainSQL, allArgs
 }
+
+func compileSubSelect(b SelectBuilder) (string, []any) {
+	mainSQL, mainArgs, _ := b.data.ToSQL(questionPlaceholder)
+	if len(b.ctes) == 0 {
+		return mainSQL, mainArgs
+	}
+	withClause, withArgs := buildWithClause(b.ctes)
+	return prependWithClause(withClause, withArgs, mainSQL, mainArgs)
+}

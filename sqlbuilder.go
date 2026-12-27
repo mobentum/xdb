@@ -138,6 +138,15 @@ func (d selectData) RightJoinSub(sub selectData, alias, first, operator, second 
 	return j
 }
 
+func (d selectData) joinSubSQL(joinType, sql, alias, first, operator, second string, args []any) selectData {
+	expr := "(" + sql + ") AS " + alias
+	if first != "" {
+		expr += " ON " + first + " " + operator + " " + second
+	}
+	d.joins = append(d.joins, joinClause{joinType: joinType, expr: expr, args: args})
+	return d
+}
+
 func (d selectData) Where(pred Predicate) selectData {
 	d.wherePreds = append(d.wherePreds, pred)
 	return d

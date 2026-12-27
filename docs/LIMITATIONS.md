@@ -5,6 +5,11 @@
 - **sqlx dependency required** — struct scanning, transactions, and `Rows` iteration are delegated to `github.com/jmoiron/sqlx`. xdb cannot execute queries without it.
 - **`One()` / `All()` / `Each()` need a real DB** — `ToSQL()` works without a connection, but execution methods require a live `*sqlx.DB`.
 - **Error translation is best-effort** — driver error matching uses string patterns and may miss edge cases or future driver versions. Unmatched errors are returned as-is.
+- **`InsertGetID` is single-row** — it does not use `BatchSize`; PostgreSQL uses `RETURNING column` (default `id`), while MySQL/SQLite use `LastInsertId`. Use `InsertGetIDColumn` when the key column is not `id`.
+- **`UpdateOrInsert` is not atomic** — it checks existence, then updates or inserts. Concurrent callers can both insert a matching row. Use `OnConflictDoUpdate` against a unique index when concurrent deduplication is required; at least one lookup attribute is required.
+- **`Chunk` / `Lazy` use OFFSET pagination** — they add `LIMIT`/`OFFSET` to each page and overwrite any existing limit/offset. Always pair them with a deterministic `ORDER BY`; there is no keyset/ID-based chunk helper yet. `size` must be positive.
+- **Conflict helper dialects differ** — `OnConflictDoNothing` renders `ON CONFLICT ... DO NOTHING` on PostgreSQL/SQLite and `INSERT IGNORE` on MySQL. MySQL's `INSERT IGNORE` also ignores some other errors (for example invalid values and foreign-key failures), so it is broader than a unique conflict. `OnConflictDoUpdate` requires `conflictCols` on PostgreSQL/SQLite, and deriving update columns needs inserted columns via `Columns`/`Values` or `SetMap`; pass explicit `updateCols` otherwise.
+- **Typed joins trust identifiers** — `JoinOn`/`LeftJoinOn`/`RightJoinOn` compose table/column strings without quoting or operator validation. `Cond.Column` validates its comparison operator, but identifiers remain caller-controlled.
 
 ## Struct reflection
 
@@ -15,6 +20,7 @@
 
 - **No full-text search** — no `tsvector`/`tsquery` helpers; use `Cond.Raw`.
 - **No RETURNING on DELETE/UPDATE for MySQL** — the `SupportsReturning` flag is `false` for MySQL; `One()` returns an error.
+- **Subquery helper scope** — `Cond.Exists` / `InSubquery` and `JoinSub` compile the inner builder (including its CTEs) with canonical `?` placeholders and flatten arguments into the outer query. They do not validate that the subquery returns exactly one column for `IN`, or that column counts align in joins.
 
 ## Migrations
 
