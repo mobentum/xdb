@@ -1028,3 +1028,77 @@ func TestRealDB_ReturningHelpers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"u2"}, deletedIDs)
 }
+
+func TestRealDB_SchemaBuilder(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	schema := db.Schema()
+
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS schema_items_v2`)
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS schema_items`)
+	t.Cleanup(func() {
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS schema_items_v2`)
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS schema_items`)
+	})
+
+	ok, err := schema.HasTable(ctx, "schema_items")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	err = schema.Create(ctx, "schema_items", func(b *xdb.Blueprint) {
+		b.ID()
+		b.String("name").Unique()
+		b.Boolean("active").Default(true)
+		b.Integer("score").Default(0)
+		b.Timestamps()
+		b.Index("score")
+	})
+	require.NoError(t, err)
+
+	ok, err = schema.HasTable(ctx, "schema_items")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	ok, err = schema.HasColumn(ctx, "schema_items", "name")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	ok, err = schema.HasColumn(ctx, "schema_items", "missing")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	ok, err = schema.HasColumns(ctx, "schema_items", "name", "score")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	_, err = db.Insert("schema_items").Columns("name").Values("widget").Exec(ctx)
+	require.NoError(t, err)
+
+	type item struct {
+		ID     int    `db:"id"`
+		Name   string `db:"name"`
+		Active bool   `db:"active"`
+		Score  int    `db:"score"`
+	}
+	var got item
+	err = db.Select("id", "name", "active", "score").From("schema_items").
+		Where(xdb.Cond.Eq("name", "widget")).
+		One(ctx, &got)
+	require.NoError(t, err)
+	assert.Equal(t, "widget", got.Name)
+	assert.True(t, got.Active)
+	assert.Equal(t, 0, got.Score)
+
+	require.NoError(t, schema.Rename(ctx, "schema_items", "schema_items_v2"))
+	ok, err = schema.HasTable(ctx, "schema_items")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	ok, err = schema.HasTable(ctx, "schema_items_v2")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	require.NoError(t, schema.Drop(ctx, "schema_items_v2"))
+	ok, err = schema.HasTable(ctx, "schema_items_v2")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}

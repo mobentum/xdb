@@ -1634,3 +1634,46 @@ err = tx.Truncate(ctx, "sessions")`)
 	// err := db.Truncate(ctx, "sessions")
 	// err = tx.Truncate(ctx, "sessions")
 }
+
+// ─────────────────────────────────────────────────────────────
+// Suite 27: Schema builder
+// ─────────────────────────────────────────────────────────────
+
+// Example_schema_create shows creating a table with Blueprint columns,
+// modifiers, and indexes. Schema.Create runs on PostgreSQL, MySQL, and SQLite.
+func Example_schema_create() {
+	fmt.Println(`err := db.Schema().Create(ctx, "users", func(t *xdb.Blueprint) {
+    t.ID()
+    t.String("email").Unique()
+    t.String("name")
+    t.Boolean("active").Default(true)
+    t.Integer("score").Default(0)
+    t.Timestamps()
+    t.Index("score")
+})`)
+	// Output:
+	// err := db.Schema().Create(ctx, "users", func(t *xdb.Blueprint) {
+	//     t.ID()
+	//     t.String("email").Unique()
+	//     t.String("name")
+	//     t.Boolean("active").Default(true)
+	//     t.Integer("score").Default(0)
+	//     t.Timestamps()
+	//     t.Index("score")
+	// })
+}
+
+// Example_schema_inspect shows schema inspection and DDL helpers.
+func Example_schema_inspect() {
+	fmt.Println(`schema := db.Schema()
+exists, err := schema.HasTable(ctx, "users")
+hasEmail, err := schema.HasColumns(ctx, "users", "id", "email")
+err = schema.Rename(ctx, "users", "accounts")
+err = schema.DropIfExists(ctx, "accounts")`)
+	// Output:
+	// schema := db.Schema()
+	// exists, err := schema.HasTable(ctx, "users")
+	// hasEmail, err := schema.HasColumns(ctx, "users", "id", "email")
+	// err = schema.Rename(ctx, "users", "accounts")
+	// err = schema.DropIfExists(ctx, "accounts")
+}

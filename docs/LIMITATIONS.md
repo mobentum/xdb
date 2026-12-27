@@ -29,6 +29,12 @@
 - **`Truncate` dialect semantics** — PostgreSQL uses `TRUNCATE TABLE ... RESTART IDENTITY` (foreign-key-referenced tables need `CASCADE`, which xdb does not add), MySQL uses `TRUNCATE TABLE` (implicit commit, even inside a transaction), and SQLite uses `DELETE FROM` plus best-effort `sqlite_sequence` cleanup. Table names are interpolated verbatim, like other builder table names.
 - **Subquery helper scope** — `Cond.Exists` / `InSubquery` and `JoinSub` compile the inner builder (including its CTEs) with canonical `?` placeholders and flatten arguments into the outer query. They do not validate that the subquery returns exactly one column for `IN`, or that column counts align in joins.
 
+## Schema builder
+
+- **Create-only schema changes** — `SchemaBuilder` supports `Create`, `Drop`, `DropIfExists`, `Rename`, `HasTable`, `HasColumn`, and `HasColumns`. There is no `Alter` yet (SQLite table rebuilds, column changes, dropping columns/indexes, and `Change` are absent), and no foreign keys, morphs, full-text/spatial/vector index helpers, schema dumping, or list-style introspection (`Tables`, `Columns`, `Indexes`, `ForeignKeys`).
+- **Running multiple statements is not transactional** — `Create` executes the `CREATE TABLE` and each `CREATE INDEX` separately; a later failure leaves earlier statements applied. Wrap in an explicit transaction when the dialect supports transactional DDL.
+- **Identifier rules** — table and column identifiers are validated as dot-separated `[A-Za-z_][A-Za-z0-9_]*` segments and quoted by the dialect. Index names are generated as `<table>_<columns>_index`.
+
 ## Migrations
 
 - **Go-defined migrations (`Migrator`)** — `Migrator.Migrate` runs each `Run` directly without an outer transaction (wrap in `db.Tx` inside `Run` if needed), does not take a database advisory lock (concurrent deployments can race), orders entries lexically by `Name`, and `Rollback` only rolls back the latest batch. It is independent of the `golang-migrate` SQL-file helpers and uses its own `xdb_migrations` table by default.
@@ -38,7 +44,7 @@
 
 ## ORM features (intentionally absent)
 
-- **No auto-migrate** — no schema creation, no `db.AutoMigrate(&User{})`.
+- **No auto-migrate from structs** — no `db.AutoMigrate(&User{})`; create tables explicitly with `SchemaBuilder` or migrations.
 - **No associations** — no `HasMany`, `BelongsTo`, `Preload`, or eager loading.
 - **No hooks / callbacks** — no `BeforeCreate`, `AfterUpdate`, etc.
 - **No optimistic locking** — no automatic version increment or `ErrConflict`.

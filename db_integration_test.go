@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"regexp"
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
@@ -1457,6 +1458,83 @@ func TestIntegration_TxTruncate(t *testing.T) {
 
 	err := d.Tx(context.Background(), func(tx *xdb.TxDB) error {
 		return tx.Truncate(context.Background(), "users")
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Schema_CreatePostgres(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	create := `CREATE TABLE "users" ("id" BIGSERIAL PRIMARY KEY, "email" VARCHAR(255) NOT NULL UNIQUE)`
+	index := `CREATE INDEX "users_email_index" ON "users" ("email")`
+	mock.ExpectExec(regexp.QuoteMeta(create)).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta(index)).WillReturnResult(sqlmock.NewResult(0, 0))
+
+	err := d.Schema().Create(ctx, "users", func(b *xdb.Blueprint) {
+		b.ID()
+		b.String("email").Unique().Index()
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Schema_IntrospectAndDDL(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+	schema := d.Schema()
+
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM information_schema\.tables WHERE table_schema = current_schema\(\) AND table_name = \$1\)`).
+		WithArgs("users").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	ok, err := schema.HasTable(ctx, "users")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM information_schema\.columns WHERE table_schema = current_schema\(\) AND table_name = \$1 AND column_name = \$2\)`).
+		WithArgs("users", "email").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	ok, err = schema.HasColumn(ctx, "users", "email")
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM information_schema\.columns WHERE table_schema = current_schema\(\) AND table_name = \$1 AND column_name = \$2\)`).
+		WithArgs("users", "email").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM information_schema\.columns WHERE table_schema = current_schema\(\) AND table_name = \$1 AND column_name = \$2\)`).
+		WithArgs("users", "missing").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	ok, err = schema.HasColumns(ctx, "users", "email", "missing")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	mock.ExpectExec(`DROP TABLE "users"`).WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, schema.Drop(ctx, "users"))
+	mock.ExpectExec(`DROP TABLE IF EXISTS "users"`).WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, schema.DropIfExists(ctx, "users"))
+	mock.ExpectExec(`ALTER TABLE "users" RENAME TO "accounts"`).WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, schema.Rename(ctx, "users", "accounts"))
+
+	_, err = schema.HasTable(ctx, "bad-name")
+	assert.Error(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_TxSchema(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	create := `CREATE TABLE "logs" ("id" BIGSERIAL PRIMARY KEY)`
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(create)).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	err := d.Tx(ctx, func(tx *xdb.TxDB) error {
+		return tx.Schema().Create(ctx, "logs", func(b *xdb.Blueprint) { b.ID() })
 	})
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
