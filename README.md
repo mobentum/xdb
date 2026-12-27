@@ -40,7 +40,7 @@ go test -run=Example -v
 - **Typed conflict helpers** — `OnConflictDoNothing(cols...)` and `OnConflictDoUpdate(conflictCols, updateCols...)` render `ON CONFLICT` on PostgreSQL/SQLite and `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` on MySQL
 - **Generated IDs & update-or-insert** — `InsertGetID()` / `InsertGetIDColumn(col)` and `DB.UpdateOrInsert(ctx, table, attributes, values)`
 - **Arithmetic updates** — `UpdateBuilder.Increment(col, by)` and `Decrement(col, by)`
-- **Read helpers** — `Value[T]`, `Pluck[T]`, `Sum[A]`, `Avg`, `Min`, `Max`, `First[T]`, `Sole[T]`, `Find[T]`, `FindBy[T]`, package-level generic raw `Select[T]`/`SelectOne[T]`, and `SelectBuilder.CountDistinct`
+- **Read helpers** — `Value[T]`, `Pluck[T]`, `Sum[A]`, `Avg`, `Min`, `Max`, `First[T]`, `Sole[T]`, `Find[T]`, `FindBy[T]`, package-level generic raw `Select[T]`/`SelectOne[T]` and receiver-style `Raw[T](ctx, db).All/One/Exec`, and `SelectBuilder.CountDistinct`
 - **Chunked streaming** — `Chunk[T]`/`Lazy[T]` (LIMIT/OFFSET) and `ChunkByID[T]`/`LazyByID[T]` (keyset pagination)
 - **Typed & subquery joins** — `JoinOn`, `LeftJoinOn`, `RightJoinOn`, `CrossJoin`, `JoinSub`, `LeftJoinSub`, `RightJoinSub`
 - **Subquery predicates** — `Cond.Exists`, `Cond.NotExists`, `Cond.InSubquery`, `Cond.NotInSubquery`
@@ -66,7 +66,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 107 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 108 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -314,6 +314,10 @@ if errors.Is(err, xdb.ErrMultipleRows) { /* Sole matched more than one row */ }
 db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
 users, err := xdb.Select[User](ctx, db, "SELECT * FROM users WHERE active = $1", true)
 user, err := xdb.SelectOne[User](ctx, db, "SELECT * FROM users WHERE id = $1", id)
+q := xdb.Raw[User](ctx, db)
+users, err = q.All("SELECT * FROM users WHERE active = $1", true)
+user, err = q.One("SELECT * FROM users WHERE id = $1", id)
+n, err := q.Exec("UPDATE users SET active = $1 WHERE id = $2", false, id)
 ```
 
 ## Database support

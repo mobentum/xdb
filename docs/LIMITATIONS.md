@@ -18,7 +18,7 @@
 
 ## Generics
 
-- **No generic methods** — Go does not allow type parameters on methods, so xdb exposes typed helpers as package-level functions (`xdb.Select[T]`, `xdb.SelectOne[T]`, `xdb.Paginate[T]`, `xdb.Value[T]`, etc.) rather than `db.Select[T](...)`. Builder methods remain non-generic; use `SelectBuilder.One`/`All` with `*T`/`*[]T` destinations, or the free functions for raw queries.
+- **No generic methods** — Go does not allow type parameters on methods, so xdb exposes typed helpers as package-level functions (`xdb.Select[T]`, `xdb.SelectOne[T]`, `xdb.Paginate[T]`, `xdb.Value[T]`, etc.) or the receiver-style wrapper `xdb.Raw[T](ctx, db).All/One/Exec(...)` rather than `db.Select[T](...)`. Builder methods remain non-generic; use `SelectBuilder.One`/`All` with `*T`/`*[]T` destinations, or the generic raw helpers/wrapper for raw queries.
 
 ## Struct reflection
 

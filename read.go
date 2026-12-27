@@ -247,6 +247,7 @@ func FindBy[T any](ctx context.Context, b SelectBuilder, column string, value an
 type RawQuerier interface {
 	RawOne(ctx context.Context, dest any, rawSQL string, args ...any) error
 	RawAll(ctx context.Context, dest any, rawSQL string, args ...any) error
+	RawExec(ctx context.Context, rawSQL string, args ...any) (int64, error)
 }
 
 // Select executes a raw query and scans every row as T.
@@ -268,4 +269,31 @@ func SelectOne[T any](ctx context.Context, q RawQuerier, query string, args ...a
 		return zero, err
 	}
 	return out, nil
+}
+
+// RawQuery binds a context and querier to a destination type for raw SQL,
+// providing receiver-style generic helpers without using a generic method.
+type RawQuery[T any] struct {
+	ctx context.Context
+	q   RawQuerier
+}
+
+// Raw returns a RawQuery[T] bound to ctx and q (*DB or *TxDB).
+func Raw[T any](ctx context.Context, q RawQuerier) RawQuery[T] {
+	return RawQuery[T]{ctx: ctx, q: q}
+}
+
+// All runs query and scans all rows as T.
+func (r RawQuery[T]) All(query string, args ...any) ([]T, error) {
+	return Select[T](r.ctx, r.q, query, args...)
+}
+
+// One runs query and scans the first row as T, returning ErrNotFound when empty.
+func (r RawQuery[T]) One(query string, args ...any) (T, error) {
+	return SelectOne[T](r.ctx, r.q, query, args...)
+}
+
+// Exec runs query and returns rows affected.
+func (r RawQuery[T]) Exec(query string, args ...any) (int64, error) {
+	return r.q.RawExec(r.ctx, query, args...)
 }

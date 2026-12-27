@@ -62,7 +62,7 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 | `CTEBuilder` | `cte.go` | Common Table Expression builder; `compileSubSelect` shared by join and predicate subqueries |
 | `LockBuilder` | `lock.go` | FOR UPDATE / FOR SHARE builder |
 | `Page` / `PageResult` | `page.go` | Pagination types + generic helpers (`Paginate`, `PaginateWithCount`, `SimplePaginate`, `CursorPaginate`, `CursorOrder`, `CursorResult`) |
-| `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Select`, `SelectOne`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go` | Generic read helpers, raw generic helpers, single-row helpers, and offset/keyset iterators |
+| `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Select`, `SelectOne`, `Raw`, `RawQuery`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go` | Generic read helpers, generic raw query helpers/wrapper, single-row helpers, and offset/keyset iterators |
 | `Field`, `Fields`, `FieldsSnake`, `ColumnName` | `struct.go` | Exported struct column metadata and snake_case helpers |
 | `JsonPathExpr`, `JSONText` | `jsonpath.go` | Cross-dialect JSON path predicates and expression rendering (`#>>`/`JSON_EXTRACT`/`json_extract` rewrite) |
 | `Encrypter`, `AESEncrypter`, `Encrypted[T]` | `encryption.go` | AES-GCM encrypter plus transparent argument encryption and destination decryption wrapper |

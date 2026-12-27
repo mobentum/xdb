@@ -2234,3 +2234,49 @@ func TestIntegration_GenericRawSelect(t *testing.T) {
 	assert.ErrorIs(t, err, xdb.ErrNotFound)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestIntegration_GenericRawWrapper(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	type user struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	mock.ExpectQuery(`SELECT id, name FROM users WHERE active = \$1`).WithArgs(true).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice"))
+	q := xdb.Raw[user](ctx, d)
+	users, err := q.All("SELECT id, name FROM users WHERE active = $1", true)
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	assert.Equal(t, "Alice", users[0].Name)
+
+	mock.ExpectQuery(`SELECT id, name FROM users WHERE id = \$1`).WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice"))
+	one, err := q.One("SELECT id, name FROM users WHERE id = $1", "u1")
+	require.NoError(t, err)
+	assert.Equal(t, "u1", one.ID)
+
+	mock.ExpectExec(`UPDATE users SET name = \$1`).WithArgs("x").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	n, err := q.Exec("UPDATE users SET name = $1", "x")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id FROM users`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("u1"))
+	mock.ExpectCommit()
+	err = d.Tx(ctx, func(tx *xdb.TxDB) error {
+		txq := xdb.Raw[user](ctx, tx)
+		rows, err := txq.All("SELECT id FROM users")
+		if err != nil {
+			return err
+		}
+		assert.Len(t, rows, 1)
+		return nil
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

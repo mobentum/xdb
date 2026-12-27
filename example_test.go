@@ -2023,3 +2023,16 @@ user, err := xdb.SelectOne[User](ctx, db,
 	// user, err := xdb.SelectOne[User](ctx, db,
 	//     "select * from users where id = ?", id)
 }
+
+// Example_raw_query_wrapper shows the receiver-style generic RawQuery wrapper.
+func Example_raw_query_wrapper() {
+	fmt.Println(`q := xdb.Raw[User](ctx, db)
+users, err := q.All("select * from users where active = ?", true)
+user, err := q.One("select * from users where id = ?", id)
+n, err := q.Exec("update users set active = ? where id = ?", false, id)`)
+	// Output:
+	// q := xdb.Raw[User](ctx, db)
+	// users, err := q.All("select * from users where active = ?", true)
+	// user, err := q.One("select * from users where id = ?", id)
+	// n, err := q.Exec("update users set active = ? where id = ?", false, id)
+}
