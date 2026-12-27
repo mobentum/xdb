@@ -250,3 +250,27 @@ func TestSplitSQLStatements(t *testing.T) {
 		"-- trailing",
 	}, stmts)
 }
+
+func TestSchemaBlueprintModifierCoverage(t *testing.T) {
+	b := &Blueprint{dialect: postgresDialect{}}
+	b.TimestampsTZ()
+	b.Primary("id", "other")
+	b.Unique("id")
+	b.Index("id")
+	assert.NotEmpty(t, b.columns)
+	c := b.Integer("n").Unsigned().Primary().Unique().Index().AutoIncrement().Nullable().UseCurrent().Length(5).Default(1).DefaultExpr("1")
+	assert.True(t, c.unsigned)
+	assert.True(t, c.primary)
+}
+
+func TestSQLDefaultLiteral(t *testing.T) {
+	assert.Equal(t, "", sqlDefaultLiteral("postgres", ""))
+	assert.Equal(t, "NULL", sqlDefaultLiteral("postgres", "NULL"))
+	assert.Equal(t, "TRUE", sqlDefaultLiteral("postgres", "TRUE"))
+	assert.Equal(t, "current_timestamp", sqlDefaultLiteral("postgres", "current_timestamp"))
+	assert.Equal(t, "nextval('seq'::regclass)", sqlDefaultLiteral("postgres", "nextval('seq'::regclass)"))
+	assert.Equal(t, "42", sqlDefaultLiteral("postgres", "42"))
+	assert.Equal(t, "-1.5", sqlDefaultLiteral("postgres", "-1.5"))
+	assert.Equal(t, "'hello''s'", sqlDefaultLiteral("postgres", "hello's"))
+	assert.Equal(t, "'1970-01-01 00:00:00'", sqlDefaultLiteral("postgres", "1970-01-01 00:00:00"))
+}
