@@ -376,3 +376,39 @@ func TestSelectBuilder_SubqueryHelpersIncludeCTE(t *testing.T) {
 	assert.Equal(t, "SELECT * FROM users WHERE EXISTS (WITH recent AS (SELECT id FROM users WHERE active = $1) SELECT id FROM recent) AND active = $2", sql)
 	assert.Equal(t, []any{true, true}, args)
 }
+
+func TestColumnValueByTag(t *testing.T) {
+	type Inner struct {
+		ID string `db:"id"`
+	}
+	type Outer struct {
+		Inner
+		Name string `db:"name"`
+		Skip string
+	}
+	o := Outer{Inner: Inner{ID: "1"}, Name: "A", Skip: "x"}
+
+	v, ok := columnValueByTag(&o, "id")
+	require.True(t, ok)
+	assert.Equal(t, "1", v)
+
+	v, ok = columnValueByTag(o, "name")
+	require.True(t, ok)
+	assert.Equal(t, "A", v)
+
+	_, ok = columnValueByTag(o, "missing")
+	assert.False(t, ok)
+
+	_, ok = columnValueByTag(o, "Skip")
+	assert.False(t, ok)
+
+	v, ok = columnValueByTag("scalar", "id")
+	require.True(t, ok)
+	assert.Equal(t, "scalar", v)
+
+	var nilPtr *Outer
+	_, ok = columnValueByTag(nilPtr, "id")
+	assert.False(t, ok)
+	_, ok = columnValueByTag(nil, "id")
+	assert.False(t, ok)
+}

@@ -1389,3 +1389,116 @@ for user, err := range xdb.Lazy[User](ctx, db.Select().From("users").OrderBy("id
 	//     // process one row
 	// }
 }
+
+// ─────────────────────────────────────────────────────────────
+// Suite 24: Key-based chunking, single-row helpers, savepoints, retries
+// ─────────────────────────────────────────────────────────────
+
+// Example_chunk_by_id_lazy_by_id shows keyset pagination by an ID column.
+// ChunkByID orders by the ID ascending and filters id > lastID between pages,
+// so it stays efficient and stable while rows are inserted or deleted.
+func Example_chunk_by_id_lazy_by_id() {
+	fmt.Println(`for rows, err := range xdb.ChunkByID[User](ctx,
+    db.Select().From("users"), 500, "id") {
+    if err != nil { return err }
+    for _, user := range rows {
+        // process a batch
+    }
+}
+
+for user, err := range xdb.LazyByID[User](ctx,
+    db.Select().From("users"), 500, "id") {
+    if err != nil { return err }
+    // process one row
+}`)
+	// Output:
+	// for rows, err := range xdb.ChunkByID[User](ctx,
+	//     db.Select().From("users"), 500, "id") {
+	//     if err != nil { return err }
+	//     for _, user := range rows {
+	//         // process a batch
+	//     }
+	// }
+	//
+	// for user, err := range xdb.LazyByID[User](ctx,
+	//     db.Select().From("users"), 500, "id") {
+	//     if err != nil { return err }
+	//     // process one row
+	// }
+}
+
+// Example_first_sole_find shows the single-row generic helpers.
+// First returns the first row, Sole requires exactly one row, and
+// Find/FindBy look up a row by a column value.
+func Example_first_sole_find() {
+	fmt.Println(`user, err := xdb.First[User](ctx, db.Select().From("users").OrderBy("id", xdb.ASC))
+
+user, err := xdb.Sole[User](ctx, db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")))
+// errors.Is(err, xdb.ErrNotFound) or errors.Is(err, xdb.ErrMultipleRows)
+
+user, err := xdb.Find[User](ctx, db.Select().From("users"), "u1")
+user, err := xdb.FindBy[User](ctx, db.Select().From("users"), "email", "alice@example.com")`)
+	// Output:
+	// user, err := xdb.First[User](ctx, db.Select().From("users").OrderBy("id", xdb.ASC))
+	//
+	// user, err := xdb.Sole[User](ctx, db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")))
+	// // errors.Is(err, xdb.ErrNotFound) or errors.Is(err, xdb.ErrMultipleRows)
+	//
+	// user, err := xdb.Find[User](ctx, db.Select().From("users"), "u1")
+	// user, err := xdb.FindBy[User](ctx, db.Select().From("users"), "email", "alice@example.com")
+}
+
+// Example_transaction_savepoint shows nested transactions using savepoints.
+// Returning an error from the inner callback rolls back only the inner work;
+// the outer transaction can continue and still commit.
+func Example_transaction_savepoint() {
+	fmt.Println(`err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+    if _, err := tx.Insert("users").Columns("id").Values("u1").Exec(ctx); err != nil {
+        return err
+    }
+    innerErr := tx.Tx(ctx, func(inner *xdb.TxDB) error {
+        if _, err := inner.Insert("users").Columns("id").Values("u2").Exec(ctx); err != nil {
+            return err
+        }
+        return errors.New("roll back only u2")
+    })
+    if innerErr != nil {
+        // savepoint rolled back; the outer transaction is still usable
+    }
+    _, err := tx.Insert("users").Columns("id").Values("u3").Exec(ctx)
+    return err
+})`)
+	// Output:
+	// err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+	//     if _, err := tx.Insert("users").Columns("id").Values("u1").Exec(ctx); err != nil {
+	//         return err
+	//     }
+	//     innerErr := tx.Tx(ctx, func(inner *xdb.TxDB) error {
+	//         if _, err := inner.Insert("users").Columns("id").Values("u2").Exec(ctx); err != nil {
+	//             return err
+	//         }
+	//         return errors.New("roll back only u2")
+	//     })
+	//     if innerErr != nil {
+	//         // savepoint rolled back; the outer transaction is still usable
+	//     }
+	//     _, err := tx.Insert("users").Columns("id").Values("u3").Exec(ctx)
+	//     return err
+	// })
+}
+
+// Example_tx_retry shows TxRetry, which retries a transaction on
+// ErrSerialization and ErrLockTimeout.
+func Example_tx_retry() {
+	fmt.Println(`err := db.TxRetry(ctx, 3, func(tx *xdb.TxDB) error {
+    _, err := tx.Update("accounts").Decrement("balance", 100).
+        Where(xdb.Cond.Eq("id", "from")).Exec(ctx)
+    return err
+})`)
+	// Output:
+	// err := db.TxRetry(ctx, 3, func(tx *xdb.TxDB) error {
+	//     _, err := tx.Update("accounts").Decrement("balance", 100).
+	//         Where(xdb.Cond.Eq("id", "from")).Exec(ctx)
+	//     return err
+	// })
+}

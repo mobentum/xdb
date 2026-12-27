@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"strings"
 )
 
 func (b SelectBuilder) withColumns(cols []string, stripOrderLimit bool) SelectBuilder {
@@ -17,6 +18,8 @@ func (b SelectBuilder) withColumns(cols []string, stripOrderLimit bool) SelectBu
 	return SelectBuilder{ec: b.ec, data: d, allowSort: b.allowSort, ctes: b.ctes}
 }
 
+// Value executes b selecting only column and scans the first row into a T.
+// It sets LIMIT 1 and returns ErrNotFound when no row matches.
 func Value[T any](ctx context.Context, b SelectBuilder, column string) (T, error) {
 	var v T
 	q := b.withColumns([]string{column}, false).Limit(1)
@@ -27,6 +30,7 @@ func Value[T any](ctx context.Context, b SelectBuilder, column string) (T, error
 	return v, nil
 }
 
+// Pluck executes b selecting only column and returns every row scanned as T.
 func Pluck[T any](ctx context.Context, b SelectBuilder, column string) ([]T, error) {
 	q := b.withColumns([]string{column}, false)
 	var out []T
@@ -36,18 +40,22 @@ func Pluck[T any](ctx context.Context, b SelectBuilder, column string) ([]T, err
 	return out, nil
 }
 
+// Sum computes SUM(column) over b, removing ORDER BY, LIMIT, and OFFSET.
 func Sum[T any](ctx context.Context, b SelectBuilder, column string) (T, error) {
 	return aggregateValue[T](ctx, b, "SUM", column)
 }
 
+// Avg computes AVG(column) over b, removing ORDER BY, LIMIT, and OFFSET.
 func Avg[T any](ctx context.Context, b SelectBuilder, column string) (T, error) {
 	return aggregateValue[T](ctx, b, "AVG", column)
 }
 
+// Min computes MIN(column) over b, removing ORDER BY, LIMIT, and OFFSET.
 func Min[T any](ctx context.Context, b SelectBuilder, column string) (T, error) {
 	return aggregateValue[T](ctx, b, "MIN", column)
 }
 
+// Max computes MAX(column) over b, removing ORDER BY, LIMIT, and OFFSET.
 func Max[T any](ctx context.Context, b SelectBuilder, column string) (T, error) {
 	return aggregateValue[T](ctx, b, "MAX", column)
 }
@@ -62,6 +70,8 @@ func aggregateValue[T any](ctx context.Context, b SelectBuilder, fn, column stri
 	return v, nil
 }
 
+// Chunk iterates b in batches of at most size rows using LIMIT/OFFSET pagination.
+// Pair b with a deterministic ORDER BY; size must be positive.
 func Chunk[T any](ctx context.Context, b SelectBuilder, size int) iter.Seq2[[]T, error] {
 	return func(yield func([]T, error) bool) {
 		if size <= 0 {
@@ -95,6 +105,8 @@ func Chunk[T any](ctx context.Context, b SelectBuilder, size int) iter.Seq2[[]T,
 	}
 }
 
+// Lazy iterates every row of b one at a time, fetching pages of size rows.
+// Pair b with a deterministic ORDER BY; size must be positive.
 func Lazy[T any](ctx context.Context, b SelectBuilder, size int) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
 		for rows, err := range Chunk[T](ctx, b, size) {
@@ -110,4 +122,123 @@ func Lazy[T any](ctx context.Context, b SelectBuilder, size int) iter.Seq2[T, er
 			}
 		}
 	}
+}
+
+// ChunkByID iterates b using keyset pagination on idColumn (default "id").
+// It orders by idColumn ASC and adds WHERE idColumn > lastID between pages.
+// T must be a struct with a db-tagged field for idColumn, or a scalar column value.
+func ChunkByID[T any](ctx context.Context, b SelectBuilder, size int, idColumn string) iter.Seq2[[]T, error] {
+	return func(yield func([]T, error) bool) {
+		if size <= 0 {
+			yield(nil, fmt.Errorf("chunk size must be positive"))
+			return
+		}
+		if idColumn == "" {
+			idColumn = "id"
+		}
+		lookupColumn := idColumn
+		if i := strings.LastIndexByte(lookupColumn, '.'); i >= 0 {
+			lookupColumn = lookupColumn[i+1:]
+		}
+		d := b.data
+		d.orderBy = []string{idColumn + " ASC"}
+		var lastID any
+		hasLast := false
+		for {
+			pageData := d
+			limit := uint64(size)
+			pageData.limit = &limit
+			pageData.offset = nil
+			if hasLast {
+				preds := make([]Predicate, len(d.wherePreds), len(d.wherePreds)+1)
+				copy(preds, d.wherePreds)
+				pageData.wherePreds = append(preds, Cond.Gt(idColumn, lastID))
+			}
+			page := SelectBuilder{ec: b.ec, data: pageData, allowSort: b.allowSort, ctes: b.ctes}
+			var rows []T
+			if err := page.All(ctx, &rows); err != nil {
+				yield(nil, err)
+				return
+			}
+			if len(rows) == 0 {
+				return
+			}
+			id, ok := columnValueByTag(rows[len(rows)-1], lookupColumn)
+			if !ok {
+				yield(nil, fmt.Errorf("chunk by ID: row has no column %q", lookupColumn))
+				return
+			}
+			if !yield(rows, nil) {
+				return
+			}
+			lastID = id
+			hasLast = true
+			if len(rows) < size {
+				return
+			}
+		}
+	}
+}
+
+// LazyByID iterates every row of b one at a time using keyset pagination on idColumn.
+func LazyByID[T any](ctx context.Context, b SelectBuilder, size int, idColumn string) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		for rows, err := range ChunkByID[T](ctx, b, size, idColumn) {
+			if err != nil {
+				var zero T
+				yield(zero, err)
+				return
+			}
+			for _, row := range rows {
+				if !yield(row, nil) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// First executes b with LIMIT 1 and returns the first row scanned as T.
+func First[T any](ctx context.Context, b SelectBuilder) (T, error) {
+	var zero T
+	d := b.data
+	limit := uint64(1)
+	d.limit = &limit
+	q := SelectBuilder{ec: b.ec, data: d, allowSort: b.allowSort, ctes: b.ctes}
+	var v T
+	if err := q.One(ctx, &v); err != nil {
+		return zero, err
+	}
+	return v, nil
+}
+
+// Sole executes b with LIMIT 2 and returns the single row scanned as T.
+// It returns ErrNotFound for zero rows and ErrMultipleRows for more than one.
+func Sole[T any](ctx context.Context, b SelectBuilder) (T, error) {
+	var zero T
+	d := b.data
+	limit := uint64(2)
+	d.limit = &limit
+	q := SelectBuilder{ec: b.ec, data: d, allowSort: b.allowSort, ctes: b.ctes}
+	var rows []T
+	if err := q.All(ctx, &rows); err != nil {
+		return zero, err
+	}
+	if len(rows) == 0 {
+		return zero, ErrNotFound
+	}
+	if len(rows) > 1 {
+		return zero, ErrMultipleRows
+	}
+	return rows[0], nil
+}
+
+// Find returns the row whose id column equals id, or ErrNotFound.
+func Find[T any](ctx context.Context, b SelectBuilder, id any) (T, error) {
+	return FindBy[T](ctx, b, "id", id)
+}
+
+// FindBy returns the row whose column equals value, or ErrNotFound.
+func FindBy[T any](ctx context.Context, b SelectBuilder, column string, value any) (T, error) {
+	return First[T](ctx, b.Where(Cond.Eq(column, value)))
 }

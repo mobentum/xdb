@@ -47,7 +47,7 @@ xdb is a fluent, immutable SQL query builder for Go. It wraps `sqlx` for executi
 
 ## Layers
 
-### 1. Public API (`db.go`, `select.go`, `mutate.go`, `tx.go`, `lock.go`, `cte.go`, `page.go`, `migrate.go`, `struct.go`)
+### 1. Public API (`db.go`, `select.go`, `mutate.go`, `read.go`, `tx.go`, `lock.go`, `cte.go`, `page.go`, `migrate.go`, `struct.go`)
 
 Entry points for users. Each builder type uses value receivers for **immutability** — every method returns a new copy, enabling safe fork-and-extend patterns.
 
@@ -87,7 +87,11 @@ The `Predicate` interface renders SQL conditions from the `Cond` builder: compar
 
 `OnConflictDoNothing(cols...)` and `OnConflictDoUpdate(conflictCols, updateCols...)` are dialect-aware shorthands over the raw `OnConflict` escape hatch: PostgreSQL/SQLite emit `ON CONFLICT ... DO NOTHING` / `DO UPDATE SET col = EXCLUDED.col`, while MySQL emits `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE col = VALUES(col)`. When `updateCols` is omitted, `OnConflictDoUpdate` derives update columns from the inserted columns excluding the conflict target. `InsertGetID` uses `RETURNING` on PostgreSQL and `LastInsertId` on MySQL/SQLite. `UpdateOrInsert` is an explicit exists-check followed by update or insert (attribute keys sorted for deterministic SQL); it is not atomic under concurrent writers.
 
-### 5. Shared execution context (`db.go`)
+### 5. Transactions (`tx.go`, `db.go`)
+
+`DB.Tx` begins a transaction and commits or rolls back automatically on return, error, or panic. `TxDB.Tx` creates nested savepoints (`SAVEPOINT xdb_sp_N`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`) so a failed inner callback rolls back only its own work. `DB.TxRetry` reruns the entire callback when it fails with `ErrSerialization` or `ErrLockTimeout`.
+
+### 6. Shared execution context (`db.go`)
 
 The `execContext` struct carries all execution dependencies shared by every builder:
 
@@ -116,11 +120,11 @@ func (t *TxDB) Select(cols ...string) SelectBuilder {
 }
 ```
 
-### 6. Dialect system (`dialect.go`)
+### 7. Dialect system (`dialect.go`)
 
 Each dialect implements `Placeholder()` (dollar vs question), `ILike` (native vs LOWER()), `SupportsReturning`, `SupportsOnConflict`, and `QuoteIdent`. Currently supports **PostgreSQL**, **MySQL/MariaDB**, and **SQLite** (`SupportsOnConflict` is true for all three).
 
-### 7. Dialect-aware render step (`db.go`)
+### 8. Dialect-aware render step (`db.go`)
 
 Builder `ToSQL()` calls produce canonical `?`-placeholder SQL. The `execContext.render` step then applies dialect-specific rewrites before placeholder substitution: MySQL rewrites `X ILIKE ?` to `LOWER(X) LIKE LOWER(?)` (pattern lowercased), SQLite rewrites it to a plain `LIKE` (case-insensitive for ASCII), and PostgreSQL is untouched (native `ILIKE`). This is what makes `Cond.ILike` / `Cond.Search` portable across dialects.
 
@@ -156,7 +160,7 @@ type QueryError struct {
 }
 ```
 
-Always use `errors.Is`/`errors.As` to inspect. `ErrNotFound` (One finds no row) and `ErrNoRows` (ExecMustAffect hits zero rows) are direct sentinel comparisons; driver-originated errors are matched to sentinels by `translateError` and wrapped in `QueryError`.
+Always use `errors.Is`/`errors.As` to inspect. `ErrNotFound` (One/First/Find finds no row), `ErrNoRows` (ExecMustAffect hits zero rows), and `ErrMultipleRows` (Sole matches more than one row) are direct sentinel comparisons; driver-originated errors are matched to sentinels by `translateError` and wrapped in `QueryError`.
 
 ## Dependencies
 

@@ -324,6 +324,31 @@ func (d *DB) Delete(table string) DeleteBuilder {
 	return DeleteBuilder{ec: d.ec(), data: deleteData{table: table}}
 }
 
+// TxRetry runs fn in a transaction and retries up to attempts when it fails with
+// ErrSerialization or ErrLockTimeout. Callbacks must be safe to repeat.
+func (d *DB) TxRetry(ctx context.Context, attempts int, fn func(*TxDB) error) error {
+	if attempts < 1 {
+		attempts = 1
+	}
+	var err error
+	for range attempts {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		err = d.Tx(ctx, fn)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, ErrSerialization) && !errors.Is(err, ErrLockTimeout) {
+			return err
+		}
+	}
+	return err
+}
+
+// UpdateOrInsert updates the row matching attributes with values, or inserts the
+// merged attributes and values when no row matches. It checks existence first, so
+// concurrent callers can race; use OnConflictDoUpdate for atomic upserts.
 func (d *DB) UpdateOrInsert(ctx context.Context, table string, attributes, values map[string]any) error {
 	return updateOrInsert(ctx, d.ec(), table, attributes, values)
 }

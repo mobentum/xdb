@@ -326,39 +326,55 @@ var Cond = condBuilder{}
 
 type condBuilder struct{}
 
-func (condBuilder) Eq(col string, val any) Predicate        { return eqPred{col: col, val: val} }
-func (condBuilder) NotEq(col string, val any) Predicate     { return notEqPred{col: col, val: val} }
-func (condBuilder) Gt(col string, val any) Predicate        { return gtPred{col: col, val: val} }
-func (condBuilder) Lt(col string, val any) Predicate        { return ltPred{col: col, val: val} }
-func (condBuilder) GtOrEq(col string, val any) Predicate    { return gtOrEqPred{col: col, val: val} }
-func (condBuilder) LtOrEq(col string, val any) Predicate    { return ltOrEqPred{col: col, val: val} }
-func (condBuilder) Like(col, pattern string) Predicate      { return likePred{col: col, pattern: pattern} }
-func (condBuilder) ILike(col, pattern string) Predicate     { return iLikePred{col: col, pattern: pattern} }
-func (condBuilder) IsNull(col string) Predicate             { return isNullPred{col: col} }
-func (condBuilder) IsNotNull(col string) Predicate          { return isNotNullPred{col: col} }
-func (condBuilder) In(col string, vals ...any) Predicate    { return inPred{col: col, vals: vals} }
+func (condBuilder) Eq(col string, val any) Predicate     { return eqPred{col: col, val: val} }
+func (condBuilder) NotEq(col string, val any) Predicate  { return notEqPred{col: col, val: val} }
+func (condBuilder) Gt(col string, val any) Predicate     { return gtPred{col: col, val: val} }
+func (condBuilder) Lt(col string, val any) Predicate     { return ltPred{col: col, val: val} }
+func (condBuilder) GtOrEq(col string, val any) Predicate { return gtOrEqPred{col: col, val: val} }
+func (condBuilder) LtOrEq(col string, val any) Predicate { return ltOrEqPred{col: col, val: val} }
+func (condBuilder) Like(col, pattern string) Predicate   { return likePred{col: col, pattern: pattern} }
+func (condBuilder) ILike(col, pattern string) Predicate  { return iLikePred{col: col, pattern: pattern} }
+func (condBuilder) IsNull(col string) Predicate          { return isNullPred{col: col} }
+func (condBuilder) IsNotNull(col string) Predicate       { return isNotNullPred{col: col} }
+func (condBuilder) In(col string, vals ...any) Predicate { return inPred{col: col, vals: vals} }
+
+// NotIn matches rows where col is not in vals. Empty vals renders 1=1.
 func (condBuilder) NotIn(col string, vals ...any) Predicate { return notInPred{col: col, vals: vals} }
+
+// NotLike matches rows where col does not match pattern.
 func (condBuilder) NotLike(col, pattern string) Predicate {
 	return notLikePred{col: col, pattern: pattern}
 }
+
+// NotBetween matches rows outside the inclusive range [lo, hi].
 func (condBuilder) NotBetween(col string, lo, hi any) Predicate {
 	return notBetweenPred{col: col, lo: lo, hi: hi}
 }
+
+// Column compares two columns using a whitelisted operator.
 func (condBuilder) Column(left, op, right string) Predicate {
 	return columnComparePred{left: left, op: op, right: right}
 }
+
+// Exists matches rows where sub returns at least one row.
 func (condBuilder) Exists(sub SelectBuilder) Predicate {
 	sql, args := compileSubSelect(sub)
 	return existsPred{sql: sql, args: args}
 }
+
+// NotExists matches rows where sub returns no rows.
 func (condBuilder) NotExists(sub SelectBuilder) Predicate {
 	sql, args := compileSubSelect(sub)
 	return existsPred{sql: sql, args: args, not: true}
 }
+
+// InSubquery matches rows where col is in the values returned by sub.
 func (condBuilder) InSubquery(col string, sub SelectBuilder) Predicate {
 	sql, args := compileSubSelect(sub)
 	return inSubqueryPred{col: col, sql: sql, args: args}
 }
+
+// NotInSubquery matches rows where col is not in the values returned by sub.
 func (condBuilder) NotInSubquery(col string, sub SelectBuilder) Predicate {
 	sql, args := compileSubSelect(sub)
 	return inSubqueryPred{col: col, sql: sql, args: args, not: true}

@@ -15,6 +15,9 @@ var (
 	// ErrNoRows is returned by ExecMustAffect when 0 rows were changed.
 	ErrNoRows = errors.New("no rows affected")
 
+	// ErrMultipleRows is returned by Sole when more than one row matches.
+	ErrMultipleRows = errors.New("multiple rows returned")
+
 	// ErrDuplicateKey is returned when an insert/update violates a unique constraint.
 	ErrDuplicateKey = errors.New("duplicate key")
 
@@ -25,14 +28,19 @@ var (
 	// (deadlock, serialization failure, etc.).
 	ErrSerialization = errors.New("serialization failure")
 
+	// ErrDeadlock is an alias for ErrSerialization.
 	ErrDeadlock = ErrSerialization
 
+	// ErrLockTimeout is returned when a lock wait times out or SQLite reports the database as busy.
 	ErrLockTimeout = errors.New("lock timeout")
 
+	// ErrCheckViolation is returned when a check constraint is violated.
 	ErrCheckViolation = errors.New("check violation")
 
+	// ErrNotNullViolation is returned when a NOT NULL constraint is violated.
 	ErrNotNullViolation = errors.New("not null violation")
 
+	// ErrConnection is returned for connection-level failures such as refused or dropped connections.
 	ErrConnection = errors.New("connection failure")
 
 	// ErrMissingWhereClause is returned when a DELETE has no WHERE clause.

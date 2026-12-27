@@ -2,6 +2,7 @@ package xdb
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -9,8 +10,39 @@ import (
 // TxDB mirrors *DB but all operations run inside the same transaction.
 // Obtained exclusively via DB.Tx().
 type TxDB struct {
-	tx *sqlx.Tx
-	ec execContext
+	tx        *sqlx.Tx
+	ec        execContext
+	savepoint int
+}
+
+// Tx runs fn in a nested savepoint on the transaction, rolling the savepoint back
+// on error or panic and releasing it on success.
+func (t *TxDB) Tx(ctx context.Context, fn func(*TxDB) error) error {
+	t.savepoint++
+	name := fmt.Sprintf("xdb_sp_%d", t.savepoint)
+	if _, err := t.tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
+		t.savepoint--
+		return fmt.Errorf("savepoint: %w", err)
+	}
+	child := &TxDB{tx: t.tx, ec: t.ec, savepoint: t.savepoint}
+	defer func() {
+		if p := recover(); p != nil {
+			_, _ = t.tx.ExecContext(context.Background(), "ROLLBACK TO SAVEPOINT "+name)
+			_, _ = t.tx.ExecContext(context.Background(), "RELEASE SAVEPOINT "+name)
+			panic(p)
+		}
+	}()
+	if err := fn(child); err != nil {
+		if _, rbErr := t.tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+name); rbErr != nil {
+			return fmt.Errorf("savepoint rollback (%v) after: %w", rbErr, err)
+		}
+		_, _ = t.tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name)
+		return err
+	}
+	if _, err := t.tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+		return fmt.Errorf("savepoint release: %w", err)
+	}
+	return nil
 }
 
 // Select starts a SELECT builder on the transaction.
@@ -20,6 +52,7 @@ func (t *TxDB) Select(cols ...string) SelectBuilder {
 	return SelectBuilder{ec: ec, data: selectData{columns: cols}}
 }
 
+// CTE starts a CTE builder on the transaction.
 func (t *TxDB) CTE() CTEBuilder {
 	ec := t.ec
 	ec.ext = t.tx
@@ -47,6 +80,7 @@ func (t *TxDB) Delete(table string) DeleteBuilder {
 	return DeleteBuilder{ec: ec, data: deleteData{table: table}}
 }
 
+// UpdateOrInsert runs DB.UpdateOrInsert on the transaction.
 func (t *TxDB) UpdateOrInsert(ctx context.Context, table string, attributes, values map[string]any) error {
 	ec := t.ec
 	ec.ext = t.tx

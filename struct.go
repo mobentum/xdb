@@ -113,6 +113,49 @@ func appendValues(cols []string, vals []any, t reflect.Type, v reflect.Value) ([
 	return cols, vals
 }
 
+func columnValueByTag(v any, column string) (any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Ptr {
+		if rv.IsNil() {
+			return nil, false
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct {
+		return rv.Interface(), true
+	}
+	return findFieldByTag(rv, rv.Type(), column)
+}
+
+func findFieldByTag(rv reflect.Value, t reflect.Type, column string) (any, bool) {
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Anonymous && f.Type.Kind() == reflect.Struct && !isScanner(f.Type) {
+			if v, ok := findFieldByTag(rv.Field(i), f.Type, column); ok {
+				return v, true
+			}
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("db")
+		if tag == "-" {
+			continue
+		}
+		if comma := strings.IndexByte(tag, ','); comma >= 0 {
+			tag = tag[:comma]
+		}
+		if tag == column {
+			return rv.Field(i).Interface(), true
+		}
+	}
+	return nil, false
+}
+
 func isScanner(t reflect.Type) bool {
 	return t.Implements(reflect.TypeOf((*sql.Scanner)(nil)).Elem())
 }

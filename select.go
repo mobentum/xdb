@@ -27,16 +27,19 @@ func (b SelectBuilder) From(table string) SelectBuilder {
 	return b
 }
 
+// Columns appends columns to the select list.
 func (b SelectBuilder) Columns(cols ...string) SelectBuilder {
 	b.data = b.data.Columns(cols...)
 	return b
 }
 
+// Reselect replaces any previously selected columns.
 func (b SelectBuilder) Reselect(cols ...string) SelectBuilder {
 	b.data.columns = append([]string(nil), cols...)
 	return b
 }
 
+// Distinct renders SELECT DISTINCT.
 func (b SelectBuilder) Distinct() SelectBuilder {
 	b.data = b.data.Distinct()
 	return b
@@ -52,6 +55,7 @@ func (b SelectBuilder) Join(expr string) SelectBuilder {
 	return b
 }
 
+// JoinOn adds JOIN table ON first operator second.
 func (b SelectBuilder) JoinOn(table, first, operator, second string) SelectBuilder {
 	b.data = b.data.JoinOn(table, first, operator, second)
 	return b
@@ -62,38 +66,45 @@ func (b SelectBuilder) LeftJoin(expr string) SelectBuilder {
 	return b
 }
 
+// LeftJoinOn adds LEFT JOIN table ON first operator second.
 func (b SelectBuilder) LeftJoinOn(table, first, operator, second string) SelectBuilder {
 	b.data = b.data.LeftJoinOn(table, first, operator, second)
 	return b
 }
 
+// RightJoin adds a raw RIGHT JOIN expression.
 func (b SelectBuilder) RightJoin(expr string) SelectBuilder {
 	b.data = b.data.RightJoin(expr)
 	return b
 }
 
+// RightJoinOn adds RIGHT JOIN table ON first operator second.
 func (b SelectBuilder) RightJoinOn(table, first, operator, second string) SelectBuilder {
 	b.data = b.data.RightJoinOn(table, first, operator, second)
 	return b
 }
 
+// CrossJoin adds CROSS JOIN table.
 func (b SelectBuilder) CrossJoin(table string) SelectBuilder {
 	b.data = b.data.CrossJoin(table)
 	return b
 }
 
+// JoinSub adds JOIN (subquery) AS alias ON first operator second.
 func (b SelectBuilder) JoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
 	sql, args := compileSubSelect(sub)
 	b.data = b.data.joinSubSQL("JOIN", sql, alias, first, operator, second, args)
 	return b
 }
 
+// LeftJoinSub adds LEFT JOIN (subquery) AS alias ON first operator second.
 func (b SelectBuilder) LeftJoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
 	sql, args := compileSubSelect(sub)
 	b.data = b.data.joinSubSQL("LEFT JOIN", sql, alias, first, operator, second, args)
 	return b
 }
 
+// RightJoinSub adds RIGHT JOIN (subquery) AS alias ON first operator second.
 func (b SelectBuilder) RightJoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
 	sql, args := compileSubSelect(sub)
 	b.data = b.data.joinSubSQL("RIGHT JOIN", sql, alias, first, operator, second, args)
@@ -313,6 +324,7 @@ func (b SelectBuilder) Count(ctx context.Context) (int, error) {
 	return n, nil
 }
 
+// CountDistinct executes COUNT(DISTINCT column) over b, removing ORDER BY, LIMIT, and OFFSET.
 func (b SelectBuilder) CountDistinct(ctx context.Context, column string) (int, error) {
 	d := b.data
 	d.columns = []string{"COUNT(DISTINCT " + column + ")"}

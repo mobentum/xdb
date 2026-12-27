@@ -59,6 +59,8 @@ func (b InsertBuilder) OnConflict(clause string) InsertBuilder {
 	return b
 }
 
+// OnConflictDoNothing appends ON CONFLICT ... DO NOTHING on PostgreSQL/SQLite.
+// On MySQL it renders INSERT IGNORE, which ignores all conflicts and some other errors.
 func (b InsertBuilder) OnConflictDoNothing(cols ...string) InsertBuilder {
 	if b.ec.driverName == "mysql" || b.ec.driverName == "mariadb" {
 		b.data = b.data.Ignore()
@@ -71,6 +73,10 @@ func (b InsertBuilder) OnConflictDoNothing(cols ...string) InsertBuilder {
 	return b.OnConflict(clause)
 }
 
+// OnConflictDoUpdate appends a typed upsert clause.
+// PostgreSQL/SQLite render ON CONFLICT (...) DO UPDATE SET col = EXCLUDED.col;
+// MySQL renders ON DUPLICATE KEY UPDATE col = VALUES(col). When updateCols is
+// empty, all inserted columns except conflictCols are updated.
 func (b InsertBuilder) OnConflictDoUpdate(conflictCols []string, updateCols ...string) InsertBuilder {
 	if len(updateCols) == 0 {
 		conflicts := make(map[string]bool, len(conflictCols))
@@ -154,10 +160,13 @@ func (b InsertBuilder) execSingle(ctx context.Context) (int64, error) {
 	return n, nil
 }
 
+// InsertGetID inserts one row and returns the generated id column.
+// PostgreSQL uses RETURNING id; MySQL and SQLite use LastInsertId.
 func (b InsertBuilder) InsertGetID(ctx context.Context) (int64, error) {
 	return b.InsertGetIDColumn(ctx, "id")
 }
 
+// InsertGetIDColumn is InsertGetID for a generated column not named id.
 func (b InsertBuilder) InsertGetIDColumn(ctx context.Context, column string) (int64, error) {
 	if column == "" {
 		column = "id"
@@ -239,10 +248,12 @@ func (b UpdateBuilder) From(tables ...string) UpdateBuilder {
 	return b
 }
 
+// Increment adds by to col using col = col + ?.
 func (b UpdateBuilder) Increment(col string, by any) UpdateBuilder {
 	return b.SetExpr(col, col+" + ?", by)
 }
 
+// Decrement subtracts by from col using col = col - ?.
 func (b UpdateBuilder) Decrement(col string, by any) UpdateBuilder {
 	return b.SetExpr(col, col+" - ?", by)
 }
