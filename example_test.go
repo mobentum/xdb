@@ -1786,3 +1786,43 @@ err = db.LoadSchema(ctx, "schema.sql")`)
 	// err = db.DumpSchema(ctx, "schema.sql", true)
 	// err = db.LoadSchema(ctx, "schema.sql")
 }
+
+// ─────────────────────────────────────────────────────────────
+// Suite 30: JSON path queries
+// ─────────────────────────────────────────────────────────────
+
+// Example_cond_json_path shows JSON path predicates rewritten per dialect.
+func Example_cond_json_path() {
+	db := exampleDB()
+	sql, args, _ := db.Select("*").From("users").
+		Where(xdb.Cond.JsonPath("data", "user.name").Eq("Alice")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+
+	mysqlDB := xdb.WrapWithDialect(&sqlx.DB{}, xdb.MySQL())
+	sql, args, _ = mysqlDB.Select("*").From("users").
+		Where(xdb.Cond.JsonPath("data", "items[0].name").Like("go%")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM users WHERE (data #>> '{user,name}') = $1
+	// [Alice]
+	// SELECT * FROM users WHERE JSON_UNQUOTE(JSON_EXTRACT(data, '$.items[0].name')) LIKE ?
+	// [go%]
+}
+
+// Example_json_text_select shows JSONText used as a selected column expression.
+func Example_json_text_select() {
+	sqliteDB := xdb.WrapWithDialect(&sqlx.DB{}, xdb.SQLite())
+	sql, args, _ := sqliteDB.Select(xdb.JSONText("data", "user.name") + " AS name").
+		From("users").
+		Where(xdb.Cond.JsonPath("data", "user.name").IsNotNull()).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT json_extract(data, '$.user.name') AS name FROM users WHERE json_extract(data, '$.user.name') IS NOT NULL
+	// []
+}

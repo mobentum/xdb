@@ -23,6 +23,7 @@
 ## SQL coverage
 
 - **No full-text search** — no `tsvector`/`tsquery` helpers; use `Cond.Raw`.
+- **JSON path queries are text-extraction only** — `Cond.JsonPath` and `JSONText` rewrite simple dot/bracket paths (`user.name`, `$.items[0].name`); keys containing dots/commas/quotes need bracket syntax, PostgreSQL `#>>` returns text so numeric/boolean comparisons are textual unless cast, SQLite requires JSON1 (included in bundled go-sqlite3), and cross-dialect JSON containment/modification helpers are not provided. Existing `Cond.JsonContains`/`JsonHasKey` remain PostgreSQL JSONB-specific.
 - **`OrderByRaw` trusts expressions** — `OrderByRaw(expr, args...)` inlines `expr` verbatim and binds `args` through the dialect placeholder formatter. Never pass untrusted input as `expr`; whitelist or use `OrderBy`/`AllowSort`.
 - **No RETURNING on DELETE/UPDATE for MySQL** — the `SupportsReturning` flag is `false` for MySQL; `One()`/`All()` on INSERT/UPDATE/DELETE return an error.
 - **`Returning` + `All` does not batch** — `InsertBuilder.All` executes a single INSERT statement (it does not apply `BatchSize`), matching `One`.

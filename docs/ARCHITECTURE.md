@@ -64,6 +64,7 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 | `Page` / `PageResult` | `page.go` | Pagination types + generic helpers (`Paginate`, `PaginateWithCount`, `SimplePaginate`, `CursorPaginate`, `CursorOrder`, `CursorResult`) |
 | `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go` | Generic read helpers, single-row helpers, and offset/keyset iterators |
 | `Field`, `Fields`, `FieldsSnake`, `ColumnName` | `struct.go` | Exported struct column metadata and snake_case helpers |
+| `JsonPathExpr`, `JSONText` | `jsonpath.go` | Cross-dialect JSON path predicates and expression rendering (`#>>`/`JSON_EXTRACT`/`json_extract` rewrite) |
 | `Migration`, `Migrator` | `gomigrate.go` | Go-defined migrations with `Migrate`, `Rollback`, and `Applied`; independent of golang-migrate SQL files |
 | `SchemaBuilder`, `Blueprint`, `Column`, `ForeignKey` | `schema.go` | Create/alter/drop/rename/inspect tables with dialect-aware column types, modifiers, unique/primary constraints, indexes, and foreign keys; `schema_inspect.go` lists tables/views/columns/indexes/FKs/types; `schema_dump.go` dumps/loads SQL |
 
@@ -87,7 +88,7 @@ SELECT cols FROM table
 
 ### 3. Predicate system (`predicate.go`)
 
-The `Predicate` interface renders SQL conditions from the `Cond` builder: comparisons, `In`/`NotIn`, `Between`/`NotBetween`, `Like`/`ILike`/`NotLike`, `IsNull`, `Search`, `Raw`, JSONB/array operators, `Column` comparisons, and `Exists`/`InSubquery` (with `Not` variants). Subquery predicates are compiled through `compileSubSelect` so nested builders and their `WITH` clauses and arguments are flattened into the outer query with correct placeholder ordering. All predicate types are plain structs — zero reflection.
+The `Predicate` interface renders SQL conditions from the `Cond` builder: comparisons, `In`/`NotIn`, `Between`/`NotBetween`, `Like`/`ILike`/`NotLike`, `IsNull`, `Search`, `Raw`, JSONB/array operators, `Column` comparisons, and `Exists`/`InSubquery` (with `Not` variants). Subquery predicates are compiled through `compileSubSelect` so nested builders and their `WITH` clauses and arguments are flattened into the outer query with correct placeholder ordering. All predicate types are plain structs — zero reflection. `Cond.JsonPath` and `JSONText` emit a canonical `xdb_json_text(column, path)` marker that `execContext.render` rewrites to `(column #>> '{a,b}')` on PostgreSQL, `JSON_UNQUOTE(JSON_EXTRACT(..., '$.a.b'))` on MySQL, or `json_extract(..., '$.a.b')` on SQLite.
 
 ### 4. Conflict helpers and update-or-insert (`mutate.go`, `db.go`, `tx.go`)
 

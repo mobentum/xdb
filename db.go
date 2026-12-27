@@ -93,6 +93,9 @@ func (ec execContext) render(sql string, args []any) (string, []any) {
 		// ILIKE keyword, so the predicate's ILIKE maps to a plain LIKE.
 		sql, args = rewriteILike(sql, args, false)
 	}
+	if strings.Contains(sql, "xdb_json_text(") {
+		sql = rewriteJSONText(sql, ec.driverName)
+	}
 	return ec.placeholder()(sql), args
 }
 

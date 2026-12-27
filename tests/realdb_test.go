@@ -1375,3 +1375,53 @@ func TestRealDB_SchemaDumpLoad(t *testing.T) {
 	require.Len(t, fks, 1)
 	assert.Equal(t, "dump_parents", fks[0].ForeignTable)
 }
+
+func TestRealDB_JSONPath(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	schema := db.Schema()
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS json_test`)
+	t.Cleanup(func() { _, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS json_test`) })
+
+	require.NoError(t, schema.Create(ctx, "json_test", func(b *xdb.Blueprint) {
+		b.ID()
+		b.JSONB("data")
+	}))
+
+	_, err := db.Insert("json_test").Columns("data").
+		Values(`{"user":{"name":"Alice"},"meta":{"tags":"golang"},"items":[{"name":"x"}]}`).
+		Values(`{"user":{"name":"Bob"},"meta":{"tags":"rust"}}`).
+		Exec(ctx)
+	require.NoError(t, err)
+
+	count, err := db.Select("1").From("json_test").
+		Where(xdb.Cond.JsonPath("data", "user.name").Eq("Alice")).
+		Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	count, err = db.Select("1").From("json_test").
+		Where(xdb.Cond.JsonPath("data", "$.items[0].name").Eq("x")).
+		Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	count, err = db.Select("1").From("json_test").
+		Where(xdb.Cond.JsonPath("data", "meta.tags").Like("go%")).
+		Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	count, err = db.Select("1").From("json_test").
+		Where(xdb.Cond.JsonPath("data", "meta.missing").IsNull()).
+		Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
+
+	var name string
+	err = db.Select(xdb.JSONText("data", "user.name")+" AS name").From("json_test").
+		Where(xdb.Cond.JsonPath("data", "user.name").Eq("Bob")).
+		One(ctx, &name)
+	require.NoError(t, err)
+	assert.Equal(t, "Bob", name)
+}

@@ -32,7 +32,7 @@ go test -run=Example -v
 - **UNION / INTERSECT / EXCEPT** — `Union()`, `Intersect()`, `Except()` with `All` variants
 - **Subquery in FROM** — `FromSubquery(builder, alias)` for nested selects
 - **Window functions** — `RowNumber().Over().PartitionBy(...).OrderBy(...).As(alias)` and more
-- **JSONB / array operators** — `Cond.JsonContains`, `Cond.JsonHasKey`, `Cond.ArrayOverlaps`, `Cond.ArrayContains`
+- **JSONB / array operators** — `Cond.JsonContains`, `Cond.JsonHasKey`, `Cond.ArrayOverlaps`, `Cond.ArrayContains`, and cross-dialect `Cond.JsonPath` / `JSONText` expression rewrites for PostgreSQL/MySQL/SQLite
 - **Batch inserts** — `InsertBuilder.BatchSize(n)` splits multi-row inserts into chunks
 - **Typed conflict helpers** — `OnConflictDoNothing(cols...)` and `OnConflictDoUpdate(conflictCols, updateCols...)` render `ON CONFLICT` on PostgreSQL/SQLite and `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` on MySQL
 - **Generated IDs & update-or-insert** — `InsertGetID()` / `InsertGetIDColumn(col)` and `DB.UpdateOrInsert(ctx, table, attributes, values)`
@@ -60,7 +60,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 97 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 99 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -277,6 +277,8 @@ Cond.Like, Cond.ILike, Cond.NotLike, Cond.IsNull, Cond.IsNotNull
 Cond.In, Cond.NotIn, Cond.Between, Cond.NotBetween, Cond.Search, Cond.Raw
 Cond.Column("updated_at", ">", "created_at")
 Cond.Exists(sub), Cond.NotExists(sub), Cond.InSubquery("id", sub), Cond.NotInSubquery("id", sub)
+Cond.JsonPath("data", "user.name").Eq("Alice"), Cond.JsonPath("data", "items[0].name").Like("go%")
+xdb.JSONText("data", "user.name") // select/order expression rewritten per dialect
 Cond.JsonContains, Cond.JsonHasKey
 Cond.ArrayOverlaps, Cond.ArrayContains
 Cond.And(preds...), Cond.Or(preds...)
