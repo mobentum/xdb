@@ -47,21 +47,26 @@ xdb is a fluent, immutable SQL query builder for Go. It wraps `sqlx` for executi
 
 ## Layers
 
-### 1. Public API (`db.go`, `select.go`, `mutate.go`, `tx.go`, `lock.go`, `cte.go`, `page.go`, `migrate.go`, `struct.go`)
+### 1. Public API (`db.go`, `select.go`, `mutate.go`, `read.go`, `tx.go`, `lock.go`, `cte.go`, `page.go`, `migrate.go`, `gomigrate.go`, `struct.go`)
 
 Entry points for users. Each builder type uses value receivers for **immutability** — every method returns a new copy, enabling safe fork-and-extend patterns.
 
 | Type | File | Purpose |
 |---|---|---|---|
-| `DB` | `db.go` | Connection pool, builder constructors, Tx, raw SQL |
-| `TxDB` | `tx.go` | Transaction handle; returns same builder types as `DB` |
-| `SelectBuilder` | `select.go` | SELECT query builder |
-| `InsertBuilder` | `mutate.go` | INSERT query builder |
-| `UpdateBuilder` | `mutate.go` | UPDATE query builder |
-| `DeleteBuilder` | `mutate.go` | DELETE query builder |
-| `CTEBuilder` | `cte.go` | Common Table Expression builder |
+| `DB` | `db.go` | Connection pool, builder constructors, `Tx`, `TxRetry`, `UpdateOrInsert`, `WithSnakeCase`, raw SQL |
+| `TxDB` | `tx.go` | Transaction handle; same builders as `DB`, plus nested `Tx` savepoints and `UpdateOrInsert` |
+| `SelectBuilder` | `select.go` | SELECT query builder: typed joins, subquery joins, `OrderByRaw`, `Distinct`, `Columns`/`Reselect`, `Count`/`CountDistinct`, `Exists` |
+| `InsertBuilder` | `mutate.go` | INSERT query builder: `BatchSize`, `Returning`, `OnConflict`, `OnConflictDoNothing`, `OnConflictDoUpdate`, `InsertGetID` |
+| `UpdateBuilder` | `mutate.go` | UPDATE query builder: `Set`, `SetExpr`, `Increment`, `Decrement`, `From`, `OrderBy`/`OrderByRaw`, `Limit` |
+| `DeleteBuilder` | `mutate.go` | DELETE query builder: `OrderBy`/`OrderByRaw`, `Limit`, `Returning` |
+| `CTEBuilder` | `cte.go` | Common Table Expression builder; `compileSubSelect` shared by join and predicate subqueries |
 | `LockBuilder` | `lock.go` | FOR UPDATE / FOR SHARE builder |
-| `Page` / `PageResult` | `page.go` | Pagination types + generic helper |
+| `Page` / `PageResult` | `page.go` | Pagination types + generic helper (`Paginate`, `PaginateWithCount`) |
+| `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go` | Generic read helpers, single-row helpers, and offset/keyset iterators |
+| `Field`, `Fields`, `FieldsSnake`, `ColumnName` | `struct.go` | Exported struct column metadata and snake_case helpers |
+| `Migration`, `Migrator` | `gomigrate.go` | Go-defined migrations with `Migrate`, `Rollback`, and `Applied`; independent of golang-migrate SQL files |
+
+`DBConfig.SnakeCaseColumns` (or `DB.WithSnakeCase(true)`) opts into snake_case fallback for untagged struct fields in `Struct`/`StructSlice`/auto-column `SELECT`/`ChunkByID`, and swaps in a snake_case `sqlx` mapper so scanning matches. `OrderByRaw(expr, args...)` is supported on SELECT, UPDATE, and DELETE; its arguments are rendered through the dialect placeholder formatter.
 
 ### 2. Internal SQL builder (`sqlbuilder.go`)
 
@@ -81,9 +86,17 @@ SELECT cols FROM table
 
 ### 3. Predicate system (`predicate.go`)
 
-The `Predicate` interface with 16 concrete types (`eqPred`, `gtPred`, `andPred`, `orPred`, etc.) renders SQL conditions from the Cond builder. All types are plain structs — zero reflection.
+The `Predicate` interface renders SQL conditions from the `Cond` builder: comparisons, `In`/`NotIn`, `Between`/`NotBetween`, `Like`/`ILike`/`NotLike`, `IsNull`, `Search`, `Raw`, JSONB/array operators, `Column` comparisons, and `Exists`/`InSubquery` (with `Not` variants). Subquery predicates are compiled through `compileSubSelect` so nested builders and their `WITH` clauses and arguments are flattened into the outer query with correct placeholder ordering. All predicate types are plain structs — zero reflection.
 
-### 4. Shared execution context (`db.go`)
+### 4. Conflict helpers and update-or-insert (`mutate.go`, `db.go`, `tx.go`)
+
+`OnConflictDoNothing(cols...)` and `OnConflictDoUpdate(conflictCols, updateCols...)` are dialect-aware shorthands over the raw `OnConflict` escape hatch: PostgreSQL/SQLite emit `ON CONFLICT ... DO NOTHING` / `DO UPDATE SET col = EXCLUDED.col`, while MySQL emits `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE col = VALUES(col)`. When `updateCols` is omitted, `OnConflictDoUpdate` derives update columns from the inserted columns excluding the conflict target. `InsertGetID` uses `RETURNING` on PostgreSQL and `LastInsertId` on MySQL/SQLite. `UpdateOrInsert` is an explicit exists-check followed by update or insert (attribute keys sorted for deterministic SQL); it is not atomic under concurrent writers.
+
+### 5. Transactions (`tx.go`, `db.go`)
+
+`DB.Tx` begins a transaction and commits or rolls back automatically on return, error, or panic. `TxDB.Tx` creates nested savepoints (`SAVEPOINT xdb_sp_N`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`) so a failed inner callback rolls back only its own work. `DB.TxRetry` reruns the entire callback when it fails with `ErrSerialization` or `ErrLockTimeout`.
+
+### 6. Shared execution context (`db.go`)
 
 The `execContext` struct carries all execution dependencies shared by every builder:
 
@@ -112,13 +125,17 @@ func (t *TxDB) Select(cols ...string) SelectBuilder {
 }
 ```
 
-### 6. Dialect system (`dialect.go`)
+### 7. Dialect system (`dialect.go`)
 
-Each dialect implements `Placeholder()` (dollar vs question), `ILike` (native vs LOWER()), `SupportsReturning`, `SupportsOnConflict`, and `QuoteIdent`. Currently supports **PostgreSQL**, **MySQL/MariaDB**, and **SQLite**.
+Each dialect implements `Placeholder()` (dollar vs question), `ILike` (native vs LOWER()), `SupportsReturning`, `SupportsOnConflict`, and `QuoteIdent`. Currently supports **PostgreSQL**, **MySQL/MariaDB**, and **SQLite** (`SupportsOnConflict` is true for all three).
 
-### 7. Dialect-aware render step (`db.go`)
+### 8. Dialect-aware render step (`db.go`)
 
 Builder `ToSQL()` calls produce canonical `?`-placeholder SQL. The `execContext.render` step then applies dialect-specific rewrites before placeholder substitution: MySQL rewrites `X ILIKE ?` to `LOWER(X) LIKE LOWER(?)` (pattern lowercased), SQLite rewrites it to a plain `LIKE` (case-insensitive for ASCII), and PostgreSQL is untouched (native `ILIKE`). This is what makes `Cond.ILike` / `Cond.Search` portable across dialects.
+
+### 9. Go-defined migrations (`gomigrate.go`)
+
+`Migration{Name, Run, Down}` entries are sorted by name and recorded in a bookkeeping table (`xdb_migrations` by default, configurable via `Migrator.Table`). `Migrator.Migrate` runs pending entries in ascending name order and assigns one batch number; `Rollback` runs `Down` for the latest batch in descending order; `Applied` lists recorded names. Each `Run`/`Down` receives the `*DB` directly; wrap inside `db.Tx` for transactional behavior.
 
 ## Immutability
 
@@ -141,7 +158,7 @@ active := base.Where(Cond.Eq("active", true))    // original unchanged
 
 ## Error handling
 
-Execution errors are wrapped in `QueryError` which includes the SQL and args:
+Execution errors are wrapped in `QueryError` which includes the SQL and args. `translateError` maps driver-specific error strings to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization` / `ErrDeadlock`, `ErrLockTimeout`, `ErrCheckViolation`, `ErrNotNullViolation`, and `ErrConnection`.
 
 ```go
 type QueryError struct {
@@ -152,7 +169,7 @@ type QueryError struct {
 }
 ```
 
-Always use `errors.Is`/`errors.As` to inspect. The sentinel errors `ErrNotFound` (One finds no row) and `ErrNoRows` (ExecMustAffect hits zero rows) are the only direct comparisons.
+Always use `errors.Is`/`errors.As` to inspect. `ErrNotFound` (One/First/Find finds no row), `ErrNoRows` (ExecMustAffect hits zero rows), and `ErrMultipleRows` (Sole matches more than one row) are direct sentinel comparisons; driver-originated errors are matched to sentinels by `translateError` and wrapped in `QueryError`.
 
 ## Dependencies
 

@@ -23,18 +23,29 @@ go test -run=Example -v
 
 - **Fluent immutable builders** — every chain method returns a new copy; fork freely
 - **Multi-dialect** — PostgreSQL (`$N`), MySQL/SQLite (`?`), dialect-aware ON CONFLICT / ON DUPLICATE KEY, and a dialect-aware render step (ILIKE → `LOWER() LIKE` on MySQL, plain `LIKE` on SQLite)
-- **Error translation** — driver errors mapped to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization`
+- **Error translation** — driver errors mapped to sentinels: `ErrDuplicateKey`, `ErrForeignKeyViolation`, `ErrSerialization` / `ErrDeadlock`, `ErrLockTimeout`, `ErrCheckViolation`, `ErrNotNullViolation`, `ErrConnection`, plus `ErrMultipleRows` from `Sole`
 - **Observability** — configurable structured logging via `slog`, errors include SQL and args via `QueryError`
 - **Locking** — `ForUpdate().SkipLocked()`, `ForShare().NoWait()`, `Of(tables...)`
 - **Pagination** — `Paginate[T]` (2 round-trips) and `PaginateWithCount[T]` (1 round-trip via `COUNT(*) OVER()`)
-- **Transactions** — `DB.Tx()` with auto-rollback on error or panic
+- **Transactions** — `DB.Tx()` with auto-rollback on error or panic, nested `TxDB.Tx()` savepoints, and `DB.TxRetry()` retries on serialization/lock timeout
 - **CTE** — `CTE().WithCTE()` / `WithSelectCTE()` for common table expressions
 - **UNION / INTERSECT / EXCEPT** — `Union()`, `Intersect()`, `Except()` with `All` variants
 - **Subquery in FROM** — `FromSubquery(builder, alias)` for nested selects
 - **Window functions** — `RowNumber().Over().PartitionBy(...).OrderBy(...).As(alias)` and more
 - **JSONB / array operators** — `Cond.JsonContains`, `Cond.JsonHasKey`, `Cond.ArrayOverlaps`, `Cond.ArrayContains`
 - **Batch inserts** — `InsertBuilder.BatchSize(n)` splits multi-row inserts into chunks
-- **Migrations** — `MigrateUp`, `MigrateDown`, `MigrateTo`, `MigrateStep` via `golang-migrate`
+- **Typed conflict helpers** — `OnConflictDoNothing(cols...)` and `OnConflictDoUpdate(conflictCols, updateCols...)` render `ON CONFLICT` on PostgreSQL/SQLite and `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` on MySQL
+- **Generated IDs & update-or-insert** — `InsertGetID()` / `InsertGetIDColumn(col)` and `DB.UpdateOrInsert(ctx, table, attributes, values)`
+- **Arithmetic updates** — `UpdateBuilder.Increment(col, by)` and `Decrement(col, by)`
+- **Read helpers** — `Value[T]`, `Pluck[T]`, `Sum[A]`, `Avg`, `Min`, `Max`, `First[T]`, `Sole[T]`, `Find[T]`, `FindBy[T]`, and `SelectBuilder.CountDistinct`
+- **Chunked streaming** — `Chunk[T]`/`Lazy[T]` (LIMIT/OFFSET) and `ChunkByID[T]`/`LazyByID[T]` (keyset pagination)
+- **Typed & subquery joins** — `JoinOn`, `LeftJoinOn`, `RightJoinOn`, `CrossJoin`, `JoinSub`, `LeftJoinSub`, `RightJoinSub`
+- **Subquery predicates** — `Cond.Exists`, `Cond.NotExists`, `Cond.InSubquery`, `Cond.NotInSubquery`
+- **More predicates** — `Cond.NotIn`, `Cond.NotLike`, `Cond.NotBetween`, validated `Cond.Column`
+- **Select-list control** — `Distinct`, `Columns`, `Reselect`
+- **Migrations** — `MigrateUp`, `MigrateDown`, `MigrateTo`, `MigrateStep` via `golang-migrate`, plus Go-defined `Migration` entries and `Migrator` (`Migrate`, `Rollback`, `Applied`)
+- **Struct metadata & snake_case** — exported `Fields`, `FieldsSnake`, `ColumnName`; opt-in `DBConfig.SnakeCaseColumns` / `DB.WithSnakeCase(true)` enables snake_case column fallback and sqlx scanning for untagged fields
+- **Raw ordering** — `OrderByRaw(sql, args...)` on SELECT, UPDATE, and DELETE builders
 - **Conditional Where** — `WhereIf(cond, pred)` for dynamic filters
 - **Sort whitelist** — `AllowSort(cols...)` prevents ORDER BY injection
 - **Streaming** — `Each()` avoids loading entire result sets
@@ -47,7 +58,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 65 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 89 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -60,7 +71,7 @@ No ORM, no reflection-based cloning, no implicit database driver imports.
 
 ## Design notes
 
-- **Same builders in transactions** — `TxDB.Select()` / `Insert()` / `Update()` / `Delete()` return the exact same builder types as `DB`. No separate `Tx*Builder` types to learn.
+- **Same builders in transactions** — `TxDB.Select()` / `Insert()` / `Update()` / `Delete()` return the exact same builder types as `DB`. No separate `Tx*Builder` types to learn. Nested `TxDB.Tx()` calls use savepoints; `DB.TxRetry()` retries serialization/deadlock failures.
 - **Immutability** — every chain method returns a new copy; fork freely.
 - **Dialect-aware** — PostgreSQL (`$N`), MySQL/SQLite (`?`), `ON CONFLICT` vs `ON DUPLICATE KEY`.
 - **Observability** — errors include SQL and args via `QueryError`; optional `slog` logging; driver errors translated to sentinels.
@@ -112,6 +123,18 @@ db.Select().From("users").Where(Cond.Eq("id", "u1")).One(ctx, &u)
 // → SELECT id, name, email FROM users WHERE id = $1
 ```
 
+### Struct metadata and snake_case
+
+`Fields`, `FieldsSnake`, and `ColumnName` expose struct-to-column metadata:
+
+```go
+xdb.Fields(reflect.TypeOf(User{}))       // explicit db tags only
+xdb.FieldsSnake(reflect.TypeOf(User{}))  // also untagged fields via xdb.ColumnName
+xdb.ColumnName("UserID")                 // "user_id"
+```
+
+Set `DBConfig.SnakeCaseColumns: true` (or call `db.WithSnakeCase(true)`) to fall back to snake_case for exported fields without a `db:` tag in `Struct`, `StructSlice`, auto-column `SELECT`, `ChunkByID` lookup, and `sqlx` scanning.
+
 ### Tag rules
 
 Consistent with `sqlx`/`gorm` conventions.
@@ -120,7 +143,7 @@ Consistent with `sqlx`/`gorm` conventions.
 |---|---|
 | `db:"col"` | Column included |
 | `db:"-"` | Column skipped |
-| No `db:` tag | Column skipped |
+| No `db:` tag | Column skipped by default; `ColumnName(field)` when `SnakeCaseColumns` is enabled |
 | Unexported field | Column skipped |
 | Embedded struct | Recurse (multi-level support) |
 | `sql.Scanner` types | Treated as leaf (not recursed) |
@@ -134,18 +157,29 @@ db.Select("*").From("users").OrderBy("name", ASC).All(ctx, &users)
 db.Select("*").From("users").Count(ctx)
 db.Select("1").From("users").Where(Cond.Eq("email", e)).Exists(ctx)
 db.Select("*").FromSubquery(inner, "sub").All(ctx, &results)
+db.Select("email").From("users").Distinct().All(ctx, &results)
+db.Select("id").From("users").Columns("name", "email").Reselect("name").All(ctx, &results)
+db.Select("*").From("orders").
+    JoinOn("users", "users.id", "=", "orders.user_id").
+    LeftJoinSub(totals, "t", "t.user_id", "=", "users.id").All(ctx, &orders)
 active.Union(archived).OrderBy("name", ASC).All(ctx, &results)
 
 // INSERT
 db.Insert("users").Columns("id", "name").Values(id, name).Exec(ctx)
 db.Insert("users").Columns("id", "name").Values(id, name).Returning("id").One(ctx, &u)
+db.Insert("users").Columns("id", "name").Values(id, name).InsertGetID(ctx)
 db.Insert("users").SetMap(m).OnConflict("(id) DO UPDATE SET name = EXCLUDED.name").Exec(ctx)
+db.Insert("users").Columns("id", "name").Values(id, name).OnConflictDoNothing("id").Exec(ctx)
+db.Insert("users").Columns("id", "name").Values(id, name).OnConflictDoUpdate([]string{"id"}).Exec(ctx)
 db.Insert("users").Values("1", "A").Values("2", "B").BatchSize(100).Exec(ctx)
+db.UpdateOrInsert(ctx, "users", map[string]any{"email": e}, map[string]any{"name": "Alice"})
 
 // UPDATE
 db.Update("users").Set("name", "Bob").Where(Cond.Eq("id", id)).Exec(ctx)
 db.Update("users").Set("name", "Bob").ExecMustAffect(ctx)
 db.Update("products").SetExpr("price", "price * ?", 1.10).Exec(ctx)
+db.Update("accounts").Increment("balance", 100).Where(Cond.Eq("id", id)).Exec(ctx)
+db.Update("accounts").Decrement("attempts", 1).Where(Cond.Eq("id", id)).Exec(ctx)
 
 // DELETE
 db.Delete("users").Where(Cond.Eq("id", id)).Exec(ctx)
@@ -157,10 +191,39 @@ db.Tx(ctx, func(tx *xdb.TxDB) error {
     tx.Update("accounts").SetExpr("balance", "balance + ?", 100).Where(Cond.Eq("id", b)).ExecMustAffect(ctx)
     return nil
 })
+db.Tx(ctx, func(tx *xdb.TxDB) error {
+    return tx.Tx(ctx, func(inner *xdb.TxDB) error { // nested savepoint
+        _, err := inner.Insert("users").Columns("id").Values("u2").Exec(ctx)
+        return err
+    })
+})
+err := db.TxRetry(ctx, 3, func(tx *xdb.TxDB) error { /* retried on ErrSerialization/ErrLockTimeout */ return nil })
 
 // Pagination
 result, _ := xdb.Paginate[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
 result, _ := xdb.PaginateWithCount[Post](ctx, db.Select("id", "title").From("posts"), Page{Number: 1, Size: 20})
+
+// Read helpers & chunking
+name, _ := xdb.Value[string](ctx, db.Select().From("users").Where(Cond.Eq("id", id)), "name")
+names, _ := xdb.Pluck[string](ctx, db.Select().From("users").OrderBy("name", ASC), "name")
+total, _ := xdb.Sum[int](ctx, db.Select().From("orders"), "amount")
+unique, _ := db.Select().From("users").CountDistinct(ctx, "email")
+user, _ := xdb.First[User](ctx, db.Select().From("users").OrderBy("id", ASC))
+user, _ = xdb.Sole[User](ctx, db.Select().From("users").Where(Cond.Eq("id", id))) // ErrNotFound / ErrMultipleRows
+user, _ = xdb.Find[User](ctx, db.Select().From("users"), id)
+user, _ = xdb.FindBy[User](ctx, db.Select().From("users"), "email", e)
+for rows, err := range xdb.Chunk[User](ctx, db.Select().From("users").OrderBy("id", ASC), 500) {
+    _ = rows; _ = err
+}
+for user, err := range xdb.Lazy[User](ctx, db.Select().From("users").OrderBy("id", ASC), 500) {
+    _ = user; _ = err
+}
+for rows, err := range xdb.ChunkByID[User](ctx, db.Select().From("users"), 500, "id") {
+    _ = rows; _ = err
+}
+for user, err := range xdb.LazyByID[User](ctx, db.Select().From("users"), 500, "id") {
+    _ = user; _ = err
+}
 
 // Locking
 db.Select("*").From("orders").Lock(ForUpdate().SkipLocked()).All(ctx, &orders)
@@ -175,11 +238,19 @@ db.Select("name", RowNumber().Over().PartitionBy("dept").OrderBy("salary", DESC)
 
 // Migrations
 db.MigrateUp(embedFS, "migrations")
+applied, err := xdb.Migrator{DB: db, Migrations: []xdb.Migration{
+    {Name: "001_create_users", Run: createUsers, Down: dropUsers},
+}}.Migrate(ctx)
+
+// Raw ordering
+db.Select("id").From("users").OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", id).All(ctx, &users)
 
 // Conditions
 Cond.Eq, Cond.NotEq, Cond.Gt, Cond.Lt, Cond.GtOrEq, Cond.LtOrEq
-Cond.Like, Cond.ILike, Cond.IsNull, Cond.IsNotNull
-Cond.In, Cond.Between, Cond.Search, Cond.Raw
+Cond.Like, Cond.ILike, Cond.NotLike, Cond.IsNull, Cond.IsNotNull
+Cond.In, Cond.NotIn, Cond.Between, Cond.NotBetween, Cond.Search, Cond.Raw
+Cond.Column("updated_at", ">", "created_at")
+Cond.Exists(sub), Cond.NotExists(sub), Cond.InSubquery("id", sub), Cond.NotInSubquery("id", sub)
 Cond.JsonContains, Cond.JsonHasKey
 Cond.ArrayOverlaps, Cond.ArrayContains
 Cond.And(preds...), Cond.Or(preds...)
@@ -188,6 +259,11 @@ Cond.And(preds...), Cond.Or(preds...)
 err := db.Insert("users").Columns("email").Values("dupe@x.com").Exec(ctx)
 if errors.Is(err, xdb.ErrDuplicateKey) { /* handle gracefully */ }
 if errors.Is(err, xdb.ErrForeignKeyViolation) { /* handle gracefully */ }
+if errors.Is(err, xdb.ErrSerialization) { /* retry */ }
+if errors.Is(err, xdb.ErrLockTimeout) { /* retry */ }
+if errors.Is(err, xdb.ErrCheckViolation) { /* handle constraint */ }
+if errors.Is(err, xdb.ErrNotNullViolation) { /* handle constraint */ }
+if errors.Is(err, xdb.ErrMultipleRows) { /* Sole matched more than one row */ }
 
 // Raw SQL
 db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
@@ -202,3 +278,5 @@ db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
 | SQLite | `?` | ✅ (≥ 3.35) | `mattn/go-sqlite3` or `modernc.org/sqlite` |
 
 All three dialects are exercised against real databases in CI (sqlite3, postgres:16, mysql:8) and locally via `tests/docker-compose.yml`. MySQL migrations via golang-migrate require a DSN with `multiStatements=true`; see `make test-realdb-mysql`. For the `WrapWithDialect` escape hatch, use the exported dialect constructors `xdb.Postgres()`, `xdb.MySQL()`, `xdb.SQLite()`.
+
+`InsertGetID` uses `RETURNING id` on PostgreSQL and `LastInsertId` on MySQL/SQLite; use `InsertGetIDColumn(ctx, column)` when the generated key is not named `id`. `UpdateOrInsert` checks existence before writing, so concurrent callers can race; prefer `OnConflictDoUpdate` with a unique index when atomic deduplication is required.

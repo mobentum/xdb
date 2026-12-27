@@ -15,6 +15,12 @@ type suffixClause struct {
 type joinClause struct {
 	joinType string // "JOIN" or "LEFT JOIN"
 	expr     string
+	args     []any
+}
+
+type orderClause struct {
+	sql  string
+	args []any
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -34,19 +40,25 @@ type fromSubquery struct {
 }
 
 type selectData struct {
-	columns       []string
-	from          string
-	fromSubquery  *fromSubquery
-	unions        []unionItem
-	joins         []joinClause
-	wherePreds    []Predicate
-	groupBy       []string
-	having        Predicate
-	orderBy       []string
-	limit         *uint64
-	offset        *uint64
-	suffixes      []suffixClause
-	prefixes      []suffixClause // for WITH clauses etc.
+	columns      []string
+	distinct     bool
+	from         string
+	fromSubquery *fromSubquery
+	unions       []unionItem
+	joins        []joinClause
+	wherePreds   []Predicate
+	groupBy      []string
+	having       Predicate
+	orderBy      []orderClause
+	limit        *uint64
+	offset       *uint64
+	suffixes     []suffixClause
+	prefixes     []suffixClause // for WITH clauses etc.
+}
+
+func (d selectData) Distinct() selectData {
+	d.distinct = true
+	return d
 }
 
 func (d selectData) Columns(cols ...string) selectData {
@@ -82,8 +94,61 @@ func (d selectData) Join(expr string) selectData {
 	return d
 }
 
+func (d selectData) JoinOn(table, first, operator, second string) selectData {
+	return d.Join(table + " ON " + first + " " + operator + " " + second)
+}
+
 func (d selectData) LeftJoin(expr string) selectData {
 	d.joins = append(d.joins, joinClause{joinType: "LEFT JOIN", expr: expr})
+	return d
+}
+
+func (d selectData) LeftJoinOn(table, first, operator, second string) selectData {
+	return d.LeftJoin(table + " ON " + first + " " + operator + " " + second)
+}
+
+func (d selectData) RightJoin(expr string) selectData {
+	d.joins = append(d.joins, joinClause{joinType: "RIGHT JOIN", expr: expr})
+	return d
+}
+
+func (d selectData) RightJoinOn(table, first, operator, second string) selectData {
+	return d.RightJoin(table + " ON " + first + " " + operator + " " + second)
+}
+
+func (d selectData) CrossJoin(table string) selectData {
+	d.joins = append(d.joins, joinClause{joinType: "CROSS JOIN", expr: table})
+	return d
+}
+
+func (d selectData) JoinSub(sub selectData, alias, first, operator, second string) selectData {
+	sql, args, _ := sub.ToSQL(questionPlaceholder)
+	expr := "(" + sql + ") AS " + alias
+	if first != "" {
+		expr += " ON " + first + " " + operator + " " + second
+	}
+	d.joins = append(d.joins, joinClause{joinType: "JOIN", expr: expr, args: args})
+	return d
+}
+
+func (d selectData) LeftJoinSub(sub selectData, alias, first, operator, second string) selectData {
+	j := d.JoinSub(sub, alias, first, operator, second)
+	j.joins[len(j.joins)-1].joinType = "LEFT JOIN"
+	return j
+}
+
+func (d selectData) RightJoinSub(sub selectData, alias, first, operator, second string) selectData {
+	j := d.JoinSub(sub, alias, first, operator, second)
+	j.joins[len(j.joins)-1].joinType = "RIGHT JOIN"
+	return j
+}
+
+func (d selectData) joinSubSQL(joinType, sql, alias, first, operator, second string, args []any) selectData {
+	expr := "(" + sql + ") AS " + alias
+	if first != "" {
+		expr += " ON " + first + " " + operator + " " + second
+	}
+	d.joins = append(d.joins, joinClause{joinType: joinType, expr: expr, args: args})
 	return d
 }
 
@@ -103,7 +168,12 @@ func (d selectData) Having(pred Predicate) selectData {
 }
 
 func (d selectData) OrderBy(col string) selectData {
-	d.orderBy = append(d.orderBy, col)
+	d.orderBy = append(d.orderBy, orderClause{sql: col})
+	return d
+}
+
+func (d selectData) OrderByRaw(sql string, args ...any) selectData {
+	d.orderBy = append(d.orderBy, orderClause{sql: sql, args: args})
 	return d
 }
 
@@ -195,11 +265,17 @@ func (d selectData) toSQLUnion(pf placeholderFormat) (string, []any, error) {
 	return sql, append(mainArgs, args...), nil
 }
 
-func writeOrderLimitOffsetSuffix(buf *strings.Builder, args *[]any, orderBy []string, limit *uint64, offset *uint64, suffixes []suffixClause, sep string) {
+func writeOrderLimitOffsetSuffix(buf *strings.Builder, args *[]any, orderBy []orderClause, limit *uint64, offset *uint64, suffixes []suffixClause, sep string) {
 	if len(orderBy) > 0 {
 		buf.WriteString(sep)
 		buf.WriteString("ORDER BY ")
-		buf.WriteString(strings.Join(orderBy, ", "))
+		for i, o := range orderBy {
+			if i > 0 {
+				buf.WriteString(", ")
+			}
+			buf.WriteString(o.sql)
+			*args = append(*args, o.args...)
+		}
 	}
 	if limit != nil {
 		buf.WriteString(sep)
@@ -225,6 +301,9 @@ func (d selectData) renderCore(pf placeholderFormat) (string, []any, error) {
 	var args []any
 
 	buf.WriteString("SELECT ")
+	if d.distinct {
+		buf.WriteString("DISTINCT ")
+	}
 	if len(d.columns) == 0 {
 		buf.WriteString("*")
 	} else {
@@ -247,6 +326,7 @@ func (d selectData) renderCore(pf placeholderFormat) (string, []any, error) {
 		buf.WriteString(j.joinType)
 		buf.WriteString(" ")
 		buf.WriteString(j.expr)
+		args = append(args, j.args...)
 	}
 
 	if len(d.wherePreds) > 0 {
@@ -294,6 +374,7 @@ type insertData struct {
 	selectQuery *selectData
 	suffixes    []suffixClause
 	batchSize   int // 0 = no batching
+	ignore      bool
 }
 
 func (d insertData) Columns(cols ...string) insertData {
@@ -321,25 +402,32 @@ func (d insertData) BatchSize(n int) insertData {
 	return d
 }
 
+func (d insertData) Ignore() insertData {
+	d.ignore = true
+	return d
+}
+
+func (d insertData) InsertColumns() []string {
+	if d.setMap != nil {
+		cols := make([]string, 0, len(d.setMap))
+		for k := range d.setMap {
+			cols = append(cols, k)
+		}
+		sort.Strings(cols)
+		return cols
+	}
+	return append([]string(nil), d.columns...)
+}
+
 func (d insertData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	var cols []string
 	var allVals [][]any
 
 	if d.setMap != nil {
-		cols = make([]string, 0, len(d.setMap))
-		keys := make([]string, 0, len(d.setMap))
-		for k := range d.setMap {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		cols = d.InsertColumns()
 		var row []any
-		for _, col := range keys {
-			val := d.setMap[col]
-			cols = append(cols, col)
-			if row == nil {
-				row = make([]any, 0, len(d.setMap))
-			}
-			row = append(row, val)
+		for _, col := range cols {
+			row = append(row, d.setMap[col])
 		}
 		allVals = [][]any{row}
 	} else {
@@ -350,13 +438,17 @@ func (d insertData) ToSQL(pf placeholderFormat) (string, []any, error) {
 	var buf strings.Builder
 	var args []any
 
-	buf.WriteString("INSERT INTO ")
+	if d.ignore {
+		buf.WriteString("INSERT IGNORE INTO ")
+	} else {
+		buf.WriteString("INSERT INTO ")
+	}
 	buf.WriteString(d.table)
 
 	if len(cols) > 0 {
-	buf.WriteString(" (")
-	buf.WriteString(strings.Join(cols, ","))
-	buf.WriteString(")")
+		buf.WriteString(" (")
+		buf.WriteString(strings.Join(cols, ","))
+		buf.WriteString(")")
 	}
 
 	if d.selectQuery != nil {
@@ -408,7 +500,7 @@ type updateData struct {
 	fromTables []string
 	sets       []setItem
 	wherePreds []Predicate
-	orderBy    []string
+	orderBy    []orderClause
 	limit      *uint64
 	suffixes   []suffixClause
 }
@@ -419,8 +511,13 @@ func (d updateData) Set(col string, val any) updateData {
 }
 
 func (d updateData) SetMap(m map[string]any) updateData {
-	for col, val := range m {
-		d.sets = append(d.sets, setItem{col: col, val: val})
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, col := range keys {
+		d.sets = append(d.sets, setItem{col: col, val: m[col]})
 	}
 	return d
 }
@@ -441,7 +538,12 @@ func (d updateData) Where(pred Predicate) updateData {
 }
 
 func (d updateData) OrderBy(col string) updateData {
-	d.orderBy = append(d.orderBy, col)
+	d.orderBy = append(d.orderBy, orderClause{sql: col})
+	return d
+}
+
+func (d updateData) OrderByRaw(sql string, args ...any) updateData {
+	d.orderBy = append(d.orderBy, orderClause{sql: sql, args: args})
 	return d
 }
 
@@ -468,18 +570,18 @@ func (d updateData) ToSQL(pf placeholderFormat) (string, []any, error) {
 
 	buf.WriteString(" SET ")
 	for i, s := range d.sets {
-			if i > 0 {
-				buf.WriteString(", ")
-			}
-			if s.expr != "" {
-				buf.WriteString(s.col)
-				buf.WriteString(" = ")
-				buf.WriteString(s.expr)
-				args = append(args, s.args...)
-			} else {
-				buf.WriteString(s.col)
-				buf.WriteString(" = ?")
-				args = append(args, s.val)
+		if i > 0 {
+			buf.WriteString(", ")
+		}
+		if s.expr != "" {
+			buf.WriteString(s.col)
+			buf.WriteString(" = ")
+			buf.WriteString(s.expr)
+			args = append(args, s.args...)
+		} else {
+			buf.WriteString(s.col)
+			buf.WriteString(" = ?")
+			args = append(args, s.val)
 		}
 	}
 
@@ -621,7 +723,7 @@ func (w WindowBuilder) String() string {
 type deleteData struct {
 	table      string
 	wherePreds []Predicate
-	orderBy    []string
+	orderBy    []orderClause
 	limit      *uint64
 	suffixes   []suffixClause
 }
@@ -632,7 +734,12 @@ func (d deleteData) Where(pred Predicate) deleteData {
 }
 
 func (d deleteData) OrderBy(col string) deleteData {
-	d.orderBy = append(d.orderBy, col)
+	d.orderBy = append(d.orderBy, orderClause{sql: col})
+	return d
+}
+
+func (d deleteData) OrderByRaw(sql string, args ...any) deleteData {
+	d.orderBy = append(d.orderBy, orderClause{sql: sql, args: args})
 	return d
 }
 

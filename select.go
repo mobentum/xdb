@@ -27,6 +27,24 @@ func (b SelectBuilder) From(table string) SelectBuilder {
 	return b
 }
 
+// Columns appends columns to the select list.
+func (b SelectBuilder) Columns(cols ...string) SelectBuilder {
+	b.data = b.data.Columns(cols...)
+	return b
+}
+
+// Reselect replaces any previously selected columns.
+func (b SelectBuilder) Reselect(cols ...string) SelectBuilder {
+	b.data.columns = append([]string(nil), cols...)
+	return b
+}
+
+// Distinct renders SELECT DISTINCT.
+func (b SelectBuilder) Distinct() SelectBuilder {
+	b.data = b.data.Distinct()
+	return b
+}
+
 func (b SelectBuilder) FromSubquery(sb SelectBuilder, alias string) SelectBuilder {
 	b.data = b.data.FromSubquery(sb.data, alias)
 	return b
@@ -37,8 +55,59 @@ func (b SelectBuilder) Join(expr string) SelectBuilder {
 	return b
 }
 
+// JoinOn adds JOIN table ON first operator second.
+func (b SelectBuilder) JoinOn(table, first, operator, second string) SelectBuilder {
+	b.data = b.data.JoinOn(table, first, operator, second)
+	return b
+}
+
 func (b SelectBuilder) LeftJoin(expr string) SelectBuilder {
 	b.data = b.data.LeftJoin(expr)
+	return b
+}
+
+// LeftJoinOn adds LEFT JOIN table ON first operator second.
+func (b SelectBuilder) LeftJoinOn(table, first, operator, second string) SelectBuilder {
+	b.data = b.data.LeftJoinOn(table, first, operator, second)
+	return b
+}
+
+// RightJoin adds a raw RIGHT JOIN expression.
+func (b SelectBuilder) RightJoin(expr string) SelectBuilder {
+	b.data = b.data.RightJoin(expr)
+	return b
+}
+
+// RightJoinOn adds RIGHT JOIN table ON first operator second.
+func (b SelectBuilder) RightJoinOn(table, first, operator, second string) SelectBuilder {
+	b.data = b.data.RightJoinOn(table, first, operator, second)
+	return b
+}
+
+// CrossJoin adds CROSS JOIN table.
+func (b SelectBuilder) CrossJoin(table string) SelectBuilder {
+	b.data = b.data.CrossJoin(table)
+	return b
+}
+
+// JoinSub adds JOIN (subquery) AS alias ON first operator second.
+func (b SelectBuilder) JoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
+	sql, args := compileSubSelect(sub)
+	b.data = b.data.joinSubSQL("JOIN", sql, alias, first, operator, second, args)
+	return b
+}
+
+// LeftJoinSub adds LEFT JOIN (subquery) AS alias ON first operator second.
+func (b SelectBuilder) LeftJoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
+	sql, args := compileSubSelect(sub)
+	b.data = b.data.joinSubSQL("LEFT JOIN", sql, alias, first, operator, second, args)
+	return b
+}
+
+// RightJoinSub adds RIGHT JOIN (subquery) AS alias ON first operator second.
+func (b SelectBuilder) RightJoinSub(sub SelectBuilder, alias, first, operator, second string) SelectBuilder {
+	sql, args := compileSubSelect(sub)
+	b.data = b.data.joinSubSQL("RIGHT JOIN", sql, alias, first, operator, second, args)
 	return b
 }
 
@@ -81,6 +150,12 @@ func (b SelectBuilder) OrderBy(col string, dir SortDir) SelectBuilder {
 		return b
 	}
 	b.data = b.data.OrderBy(col + " " + string(dir))
+	return b
+}
+
+// OrderByRaw appends a raw ORDER BY expression with bound arguments.
+func (b SelectBuilder) OrderByRaw(sql string, args ...any) SelectBuilder {
+	b.data = b.data.OrderByRaw(sql, args...)
 	return b
 }
 
@@ -187,7 +262,7 @@ func (b SelectBuilder) ToSQL() (string, []any, error) {
 // When no columns have been selected, they are inferred from dest's db: tags.
 func (b SelectBuilder) One(ctx context.Context, dest any) error {
 	if len(b.data.columns) == 0 {
-		b.data.columns = columnTags(dest)
+		b.data.columns = columnTagsMode(dest, b.ec.snakeCase)
 	}
 	query, args, err := b.ToSQL()
 	if err != nil {
@@ -214,7 +289,7 @@ func (b SelectBuilder) All(ctx context.Context, dest any) error {
 		if typ.Kind() == reflect.Slice {
 			typ = typ.Elem()
 		}
-		b.data.columns = columnTagsType(typ)
+		b.data.columns = columnTagsTypeMode(typ, b.ec.snakeCase)
 	}
 	query, args, err := b.ToSQL()
 	if err != nil {
@@ -251,6 +326,26 @@ func (b SelectBuilder) Count(ctx context.Context) (int, error) {
 	var n int
 	if err := b.ec.ext.GetContext(ctx, &n, query, args...); err != nil {
 		return 0, b.ec.wrapErr("select.Count", err, query, args)
+	}
+	return n, nil
+}
+
+// CountDistinct executes COUNT(DISTINCT column) over b, removing ORDER BY, LIMIT, and OFFSET.
+func (b SelectBuilder) CountDistinct(ctx context.Context, column string) (int, error) {
+	d := b.data
+	d.columns = []string{"COUNT(DISTINCT " + column + ")"}
+	d.orderBy = nil
+	d.limit = nil
+	d.offset = nil
+	q := SelectBuilder{ec: b.ec, data: d, ctes: b.ctes, allowSort: b.allowSort}
+	query, args, err := q.ToSQL()
+	if err != nil {
+		return 0, fmt.Errorf("select.CountDistinct build: %w", err)
+	}
+	b.ec.log(ctx, "select.CountDistinct", query, args)
+	var n int
+	if err := b.ec.ext.GetContext(ctx, &n, query, args...); err != nil {
+		return 0, b.ec.wrapErr("select.CountDistinct", err, query, args)
 	}
 	return n, nil
 }

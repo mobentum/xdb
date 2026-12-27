@@ -106,13 +106,15 @@ func usersTableSQL(driver string) string {
 		return `CREATE TABLE users (
 			id    VARCHAR(255) PRIMARY KEY,
 			name  VARCHAR(255) NOT NULL,
-			email VARCHAR(255)
+			email VARCHAR(255),
+			score INT NOT NULL DEFAULT 0
 		) ENGINE=InnoDB`
 	default:
 		return `CREATE TABLE users (
-			id   TEXT PRIMARY KEY,
-			name TEXT NOT NULL,
-			email TEXT
+			id    TEXT PRIMARY KEY,
+			name  TEXT NOT NULL,
+			email TEXT,
+			score INTEGER NOT NULL DEFAULT 0
 		)`
 	}
 }
@@ -145,7 +147,9 @@ func TestRealDB_InsertAndSelectOne(t *testing.T) {
 func TestRealDB_SelectOne_NotFound(t *testing.T) {
 	db := testDB(t)
 
-	var u struct{ ID string `db:"id"` }
+	var u struct {
+		ID string `db:"id"`
+	}
 	err := db.Select("id").From("users").
 		Where(xdb.Cond.Eq("id", "missing")).
 		One(context.Background(), &u)
@@ -211,7 +215,9 @@ func TestRealDB_Delete(t *testing.T) {
 	assert.Equal(t, int64(1), n)
 
 	err = db.Select("id").From("users").Where(xdb.Cond.Eq("id", "u1")).
-		One(ctx, &struct{ ID string `db:"id"` }{})
+		One(ctx, &struct {
+			ID string `db:"id"`
+		}{})
 	assert.ErrorIs(t, err, xdb.ErrNotFound)
 }
 
@@ -442,4 +448,505 @@ func TestRealDB_WhereConditions(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "Bob", name)
 	})
+}
+
+// ── New query-builder helpers ───────────────────────────
+
+func resetItemsTable(tb testing.TB, db *xdb.DB) {
+	tb.Helper()
+	ctx := context.Background()
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS items`)
+	var ddl string
+	switch db.Dialect().DriverName() {
+	case "mysql":
+		ddl = `CREATE TABLE items (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(255))`
+	case "postgres":
+		ddl = `CREATE TABLE items (id BIGSERIAL PRIMARY KEY, name TEXT)`
+	default:
+		ddl = `CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)`
+	}
+	_, err := db.RawExec(ctx, ddl)
+	require.NoError(tb, err)
+}
+
+func TestRealDB_InsertGetID(t *testing.T) {
+	db := testDB(t)
+	resetItemsTable(t, db)
+	ctx := context.Background()
+
+	id, err := db.Insert("items").Columns("name").Values("widget").InsertGetID(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), id)
+
+	id, err = db.Insert("items").Columns("name").Values("gadget").InsertGetID(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), id)
+}
+
+func TestRealDB_OnConflictDoUpdate(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	_, err := db.Insert("users").Columns("id", "name").Values("u1", "Alice").Exec(ctx)
+	require.NoError(t, err)
+
+	_, err = db.Insert("users").Columns("id", "name").Values("u1", "Alice Updated").
+		OnConflictDoUpdate([]string{"id"}, "name").
+		Exec(ctx)
+	require.NoError(t, err)
+
+	var name string
+	err = db.Select("name").From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &name)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice Updated", name)
+}
+
+func TestRealDB_OnConflictDoNothing(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	_, err := db.Insert("users").Columns("id", "name").Values("u1", "Alice").Exec(ctx)
+	require.NoError(t, err)
+
+	_, err = db.Insert("users").Columns("id", "name").Values("u1", "Ignored").
+		OnConflictDoNothing("id").
+		Exec(ctx)
+	require.NoError(t, err)
+
+	count, err := db.Select("1").From("users").Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	var name string
+	err = db.Select("name").From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &name)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+}
+
+func TestRealDB_UpdateOrInsert(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	attrs := map[string]any{"email": "u1@x.com"}
+
+	err := db.UpdateOrInsert(ctx, "users", attrs, map[string]any{"id": "u1", "name": "Alice"})
+	require.NoError(t, err)
+
+	var name string
+	err = db.Select("name").From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &name)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+
+	err = db.UpdateOrInsert(ctx, "users", attrs, map[string]any{"name": "Alice Updated"})
+	require.NoError(t, err)
+
+	err = db.Select("name").From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &name)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice Updated", name)
+}
+
+func TestRealDB_IncrementDecrement(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	_, err := db.Insert("users").Columns("id", "name").Values("u1", "Alice").Exec(ctx)
+	require.NoError(t, err)
+
+	_, err = db.Update("users").Increment("score", 5).Where(xdb.Cond.Eq("id", "u1")).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.Update("users").Decrement("score", 2).Where(xdb.Cond.Eq("id", "u1")).Exec(ctx)
+	require.NoError(t, err)
+
+	score, err := xdb.Value[int](ctx, db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")), "score")
+	require.NoError(t, err)
+	assert.Equal(t, 3, score)
+}
+
+func TestRealDB_ValuePluckAggregates(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	_, err := db.Insert("users").Columns("id", "name", "email", "score").Values("u1", "Alice", "a@x.com", 10).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.Insert("users").Columns("id", "name", "email", "score").Values("u2", "Bob", "a@x.com", 20).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.Insert("users").Columns("id", "name", "email", "score").Values("u3", "Cara", "b@x.com", 30).Exec(ctx)
+	require.NoError(t, err)
+
+	name, err := xdb.Value[string](ctx, db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")), "name")
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+
+	names, err := xdb.Pluck[string](ctx, db.Select().From("users").OrderBy("id", xdb.ASC), "name")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Alice", "Bob", "Cara"}, names)
+
+	total, err := xdb.Sum[int](ctx, db.Select().From("users"), "score")
+	require.NoError(t, err)
+	assert.Equal(t, 60, total)
+
+	avg, err := xdb.Avg[float64](ctx, db.Select().From("users"), "score")
+	require.NoError(t, err)
+	assert.InDelta(t, 20.0, avg, 0.001)
+
+	low, err := xdb.Min[int](ctx, db.Select().From("users"), "score")
+	require.NoError(t, err)
+	assert.Equal(t, 10, low)
+
+	high, err := xdb.Max[int](ctx, db.Select().From("users"), "score")
+	require.NoError(t, err)
+	assert.Equal(t, 30, high)
+
+	unique, err := db.Select().From("users").CountDistinct(ctx, "email")
+	require.NoError(t, err)
+	assert.Equal(t, 2, unique)
+}
+
+func TestRealDB_ChunkAndLazy(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"u1", "u2", "u3", "u4", "u5"} {
+		_, err := db.Insert("users").Columns("id", "name").Values(id, "User "+id).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	type user struct {
+		ID string `db:"id"`
+	}
+	base := func() xdb.SelectBuilder {
+		return db.Select("id").From("users").OrderBy("id", xdb.ASC)
+	}
+
+	var chunked []string
+	for rows, err := range xdb.Chunk[user](ctx, base(), 2) {
+		require.NoError(t, err)
+		for _, u := range rows {
+			chunked = append(chunked, u.ID)
+		}
+	}
+	assert.Equal(t, []string{"u1", "u2", "u3", "u4", "u5"}, chunked)
+
+	var lazy []string
+	for u, err := range xdb.Lazy[user](ctx, base(), 2) {
+		require.NoError(t, err)
+		lazy = append(lazy, u.ID)
+	}
+	assert.Equal(t, []string{"u1", "u2", "u3", "u4", "u5"}, lazy)
+}
+
+func TestRealDB_TypedJoinsAndSubqueries(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	_, err := db.Insert("users").Columns("id", "name").Values("u1", "Alice").Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.Insert("users").Columns("id", "name").Values("u2", "Bob").Exec(ctx)
+	require.NoError(t, err)
+
+	var name string
+	err = db.Select("u1.name").From("users u1").
+		JoinOn("users u2", "u1.id", "=", "u2.id").
+		Where(xdb.Cond.Eq("u1.id", "u1")).
+		One(ctx, &name)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+
+	sub := db.Select("id").From("users").Where(xdb.Cond.Eq("id", "u1"))
+	err = db.Select("u.name").From("users u").
+		JoinSub(sub, "s", "s.id", "=", "u.id").
+		One(ctx, &name)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+
+	var names []string
+	err = db.Select("name").From("users").
+		Where(xdb.Cond.InSubquery("id", sub)).
+		OrderBy("id", xdb.ASC).
+		All(ctx, &names)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Alice"}, names)
+
+	exists, err := db.Select("1").From("users").Where(xdb.Cond.Exists(sub)).Exists(ctx)
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestRealDB_NegatedPredicates(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	_, err := db.Insert("users").Columns("id", "name", "email", "score").Values("u1", "Alice", "a@x.com", 10).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.Insert("users").Columns("id", "name", "email", "score").Values("u2", "Bob", "b@x.com", 20).Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.Insert("users").Columns("id", "name", "email", "score").Values("u3", "Cara", "c@x.com", 30).Exec(ctx)
+	require.NoError(t, err)
+
+	count, err := db.Select("1").From("users").Where(xdb.Cond.NotIn("id", "u1", "u2")).Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	count, err = db.Select("1").From("users").Where(xdb.Cond.NotLike("name", "%B%")).Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
+
+	count, err = db.Select("1").From("users").Where(xdb.Cond.NotBetween("score", 15, 25)).Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, count)
+
+	count, err = db.Select("1").From("users").Where(xdb.Cond.Column("score", ">=", "score")).Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 3, count)
+}
+
+func TestRealDB_ChunkByIDAndLazyByID(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"u1", "u2", "u3", "u4", "u5"} {
+		_, err := db.Insert("users").Columns("id", "name").Values(id, "User "+id).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	type user struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	var ids []string
+	for rows, err := range xdb.ChunkByID[user](ctx,
+		db.Select("id", "name").From("users").OrderBy("id", xdb.DESC), 2, "id") {
+		require.NoError(t, err)
+		for _, u := range rows {
+			ids = append(ids, u.ID)
+		}
+	}
+	assert.Equal(t, []string{"u1", "u2", "u3", "u4", "u5"}, ids)
+
+	var scalarIDs []string
+	for rows, err := range xdb.ChunkByID[string](ctx, db.Select("id").From("users"), 2, "id") {
+		require.NoError(t, err)
+		scalarIDs = append(scalarIDs, rows...)
+	}
+	assert.Equal(t, []string{"u1", "u2", "u3", "u4", "u5"}, scalarIDs)
+
+	var lazy []string
+	for u, err := range xdb.LazyByID[user](ctx, db.Select("id", "name").From("users"), 2, "id") {
+		require.NoError(t, err)
+		lazy = append(lazy, u.ID)
+	}
+	assert.Equal(t, []string{"u1", "u2", "u3", "u4", "u5"}, lazy)
+}
+
+func TestRealDB_NestedTransaction(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+		_, err := tx.Insert("users").Columns("id", "name").Values("n1", "Outer").Exec(ctx)
+		if err != nil {
+			return err
+		}
+		return tx.Tx(ctx, func(inner *xdb.TxDB) error {
+			_, err := inner.Insert("users").Columns("id", "name").Values("n2", "Inner").Exec(ctx)
+			return err
+		})
+	})
+	require.NoError(t, err)
+
+	for _, id := range []string{"n1", "n2"} {
+		exists, err := db.Select("1").From("users").Where(xdb.Cond.Eq("id", id)).Exists(ctx)
+		require.NoError(t, err)
+		assert.True(t, exists, id)
+	}
+
+	err = db.Tx(ctx, func(tx *xdb.TxDB) error {
+		_, err := tx.Insert("users").Columns("id", "name").Values("n3", "Outer Kept").Exec(ctx)
+		if err != nil {
+			return err
+		}
+		innerErr := tx.Tx(ctx, func(inner *xdb.TxDB) error {
+			_, err := inner.Insert("users").Columns("id", "name").Values("n4", "Inner Rolled Back").Exec(ctx)
+			if err != nil {
+				return err
+			}
+			return assert.AnError
+		})
+		require.Error(t, innerErr)
+		_, err = tx.Insert("users").Columns("id", "name").Values("n5", "Outer After").Exec(ctx)
+		return err
+	})
+	require.NoError(t, err)
+
+	exists, err := db.Select("1").From("users").Where(xdb.Cond.Eq("id", "n3")).Exists(ctx)
+	require.NoError(t, err)
+	assert.True(t, exists)
+	exists, err = db.Select("1").From("users").Where(xdb.Cond.Eq("id", "n4")).Exists(ctx)
+	require.NoError(t, err)
+	assert.False(t, exists)
+	exists, err = db.Select("1").From("users").Where(xdb.Cond.Eq("id", "n5")).Exists(ctx)
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestRealDB_FirstSoleFind(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	type user struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	_, err := db.Insert("users").Columns("id", "name", "email").Values("u1", "Alice", "a@x.com").Exec(ctx)
+	require.NoError(t, err)
+	_, err = db.Insert("users").Columns("id", "name", "email").Values("u2", "Bob", "b@x.com").Exec(ctx)
+	require.NoError(t, err)
+
+	first, err := xdb.First[user](ctx, db.Select("id", "name").From("users").OrderBy("id", xdb.ASC))
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", first.Name)
+
+	sole, err := xdb.Sole[user](ctx, db.Select("id", "name").From("users").Where(xdb.Cond.Eq("id", "u1")))
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", sole.Name)
+
+	_, err = xdb.Sole[user](ctx, db.Select("id", "name").From("users"))
+	assert.ErrorIs(t, err, xdb.ErrMultipleRows)
+
+	found, err := xdb.Find[user](ctx, db.Select("id", "name").From("users"), "u2")
+	require.NoError(t, err)
+	assert.Equal(t, "Bob", found.Name)
+
+	found, err = xdb.FindBy[user](ctx, db.Select("id", "name").From("users"), "email", "a@x.com")
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", found.Name)
+
+	_, err = xdb.Find[user](ctx, db.Select("id", "name").From("users"), "missing")
+	assert.ErrorIs(t, err, xdb.ErrNotFound)
+}
+
+func TestRealDB_TxRetry(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	err := db.TxRetry(ctx, 2, func(tx *xdb.TxDB) error {
+		_, err := tx.Insert("users").Columns("id", "name").Values("r1", "Retry").Exec(ctx)
+		return err
+	})
+	require.NoError(t, err)
+
+	exists, err := db.Select("1").From("users").Where(xdb.Cond.Eq("id", "r1")).Exists(ctx)
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+func TestRealDB_SnakeCaseColumns(t *testing.T) {
+	db := testDB(t).WithSnakeCase(true)
+	ctx := context.Background()
+
+	type user struct {
+		ID    string
+		Name  string
+		Email *string
+	}
+	email := "alice@x.com"
+	_, err := db.Insert("users").Struct(user{ID: "u1", Name: "Alice", Email: &email}).Exec(ctx)
+	require.NoError(t, err)
+
+	var got user
+	err = db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &got)
+	require.NoError(t, err)
+	assert.Equal(t, "u1", got.ID)
+	assert.Equal(t, "Alice", got.Name)
+	require.NotNil(t, got.Email)
+	assert.Equal(t, "alice@x.com", *got.Email)
+
+	_, err = db.Update("users").Struct(user{ID: "u1", Name: "Alice Updated"}).Where(xdb.Cond.Eq("id", "u1")).Exec(ctx)
+	require.NoError(t, err)
+	err = db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &got)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice Updated", got.Name)
+}
+
+func TestRealDB_OrderByRaw(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"u1", "u2", "u3"} {
+		_, err := db.Insert("users").Columns("id", "name").Values(id, "User "+id).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	var ids []string
+	err := db.Select("id").From("users").
+		OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", "u2").
+		All(ctx, &ids)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u2", "u1", "u3"}, ids)
+}
+
+func TestRealDB_GoMigrator(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS go_mig_test`)
+	_, _ = db.RawExec(ctx, `DROP TABLE IF EXISTS go_mig_migrations`)
+	t.Cleanup(func() {
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS go_mig_test`)
+		_, _ = db.RawExec(context.Background(), `DROP TABLE IF EXISTS go_mig_migrations`)
+	})
+
+	m := xdb.Migrator{
+		DB:    db,
+		Table: "go_mig_migrations",
+		Migrations: []xdb.Migration{
+			{
+				Name: "001_create",
+				Run: func(ctx context.Context, db *xdb.DB) error {
+					_, err := db.RawExec(ctx, `CREATE TABLE go_mig_test (id VARCHAR(255) PRIMARY KEY, name VARCHAR(255))`)
+					return err
+				},
+				Down: func(ctx context.Context, db *xdb.DB) error {
+					_, err := db.RawExec(ctx, `DROP TABLE IF EXISTS go_mig_test`)
+					return err
+				},
+			},
+			{
+				Name: "002_seed",
+				Run: func(ctx context.Context, db *xdb.DB) error {
+					_, err := db.Insert("go_mig_test").Columns("id", "name").Values("g1", "Go").Exec(ctx)
+					return err
+				},
+				Down: func(ctx context.Context, db *xdb.DB) error {
+					_, err := db.Delete("go_mig_test").Where(xdb.Cond.Eq("id", "g1")).Exec(ctx)
+					return err
+				},
+			},
+		},
+	}
+
+	n, err := m.Migrate(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+
+	n, err = m.Migrate(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+
+	applied, err := m.Applied(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"001_create", "002_seed"}, applied)
+
+	count, err := db.Select("1").From("go_mig_test").Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	n, err = m.Rollback(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+
+	applied, err = m.Applied(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, applied)
+
+	_, err = db.Select("1").From("go_mig_test").Count(ctx)
+	assert.Error(t, err)
 }

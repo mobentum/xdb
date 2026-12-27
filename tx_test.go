@@ -14,6 +14,17 @@ func TestTxDB_Select_ReturnsBuilder(t *testing.T) {
 	assert.Equal(t, []string{"id", "name"}, sb.data.columns)
 }
 
+func TestTxDB_CTE_ReturnsBuilder(t *testing.T) {
+	tx := &TxDB{tx: &sqlx.Tx{}, ec: execContext{pf: questionPlaceholder}}
+	cb := tx.CTE()
+	assert.NotNil(t, cb.ctes)
+	assert.Empty(t, cb.ctes)
+	sb := cb.WithCTE("recent", "SELECT 1").Select("1").From("recent")
+	sql, _, err := sb.ToSQL()
+	assert.NoError(t, err)
+	assert.Contains(t, sql, "WITH recent AS (SELECT 1)")
+}
+
 func TestTxDB_Insert_ReturnsBuilder(t *testing.T) {
 	tx := &TxDB{tx: &sqlx.Tx{}, ec: execContext{pf: questionPlaceholder}}
 	ib := tx.Insert("users")

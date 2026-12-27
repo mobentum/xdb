@@ -36,7 +36,7 @@ func TestResolveDialect_SQLite(t *testing.T) {
 	d := resolveDialect("sqlite3")
 	assert.Equal(t, "sqlite3", d.DriverName())
 	assert.True(t, d.SupportsReturning())
-	assert.False(t, d.SupportsOnConflict())
+	assert.True(t, d.SupportsOnConflict())
 	assert.Equal(t, `"users"`, d.QuoteIdent("users"))
 }
 

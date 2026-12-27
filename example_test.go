@@ -2,6 +2,7 @@ package xdb_test
 
 import (
 	"fmt"
+	"reflect"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/mobentum/xdb"
@@ -160,8 +161,7 @@ func Example_insert_on_conflict() {
 }
 
 // Example_insert_set_map shows INSERT from a map[column]value.
-// Column order is non-deterministic; prefer Columns + Values
-// when ordering matters.
+// Columns are emitted in sorted order for deterministic SQL.
 func Example_insert_set_map() {
 	db := exampleDB()
 	sql, args, _ := db.Insert("users").
@@ -417,8 +417,8 @@ func Example_allow_sort() {
 	sql, _, _ := db.Select("id", "name", "email").
 		From("users").
 		AllowSort("name", "email", "created_at").
-		OrderBy("name", xdb.ASC).        // allowed: in whitelist
-		OrderBy("password", xdb.DESC).   // rejected: not in whitelist
+		OrderBy("name", xdb.ASC).      // allowed: in whitelist
+		OrderBy("password", xdb.DESC). // rejected: not in whitelist
 		ToSQL()
 	fmt.Println(sql)
 	// Output:
@@ -1113,4 +1113,481 @@ func Example_sqlite_ilike() {
 	// Output:
 	// SELECT * FROM users WHERE name LIKE ?
 	// [%John%]
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 20: Conflict helpers, upserts, and generated IDs
+// ─────────────────────────────────────────────────────────────
+
+// Example_insert_on_conflict_do_nothing shows the typed conflict helper.
+// PostgreSQL and SQLite emit ON CONFLICT ... DO NOTHING; MySQL emits INSERT IGNORE.
+func Example_insert_on_conflict_do_nothing() {
+	db := exampleDB()
+	sql, _, _ := db.Insert("users").
+		Columns("id", "name").
+		Values("u1", "Alice").
+		OnConflictDoNothing("id").
+		ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// INSERT INTO users (id,name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING
+}
+
+// Example_insert_on_conflict_do_update shows the typed upsert helper.
+// Update columns default to every inserted column except the conflict target.
+func Example_insert_on_conflict_do_update() {
+	db := exampleDB()
+	sql, _, _ := db.Insert("users").
+		Columns("id", "name").
+		Values("u1", "Alice Updated").
+		OnConflictDoUpdate([]string{"id"}).
+		ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// INSERT INTO users (id,name) VALUES ($1,$2) ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
+}
+
+// Example_mysql_conflict_helpers shows how the same helpers render on MySQL.
+func Example_mysql_conflict_helpers() {
+	db := xdb.WrapWithDialect(&sqlx.DB{}, xdb.MySQL())
+
+	sql, _, _ := db.Insert("users").
+		Columns("id", "name").
+		Values("u1", "Alice Updated").
+		OnConflictDoUpdate([]string{"id"}).
+		ToSQL()
+	fmt.Println(sql)
+
+	sql, _, _ = db.Insert("users").
+		Columns("id", "name").
+		Values("u1", "Alice").
+		OnConflictDoNothing("id").
+		ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// INSERT INTO users (id,name) VALUES (?,?) ON DUPLICATE KEY UPDATE name = VALUES(name)
+	// INSERT IGNORE INTO users (id,name) VALUES (?,?)
+}
+
+// Example_insert_get_id shows the generated-ID helpers.
+// PostgreSQL uses RETURNING; MySQL and SQLite use LastInsertId.
+func Example_insert_get_id() {
+	fmt.Println(`id, err := db.Insert("users").Columns("name").Values("Alice").InsertGetID(ctx)
+id, err := db.Insert("users").Columns("name").Values("Alice").InsertGetIDColumn(ctx, "user_id")`)
+	// Output:
+	// id, err := db.Insert("users").Columns("name").Values("Alice").InsertGetID(ctx)
+	// id, err := db.Insert("users").Columns("name").Values("Alice").InsertGetIDColumn(ctx, "user_id")
+}
+
+// Example_update_or_insert shows checking for a row by attributes, updating it
+// when it exists, or inserting the merged attributes and values when it does not.
+func Example_update_or_insert() {
+	fmt.Println(`err := db.UpdateOrInsert(ctx, "users",
+    map[string]any{"email": "alice@example.com"},
+    map[string]any{"name": "Alice"},
+)`)
+	// Output:
+	// err := db.UpdateOrInsert(ctx, "users",
+	//     map[string]any{"email": "alice@example.com"},
+	//     map[string]any{"name": "Alice"},
+	// )
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 21: Increment, Decrement, and additional predicates
+// ─────────────────────────────────────────────────────────────
+
+// Example_update_increment_decrement shows atomic arithmetic updates.
+func Example_update_increment_decrement() {
+	db := exampleDB()
+	sql, args, _ := db.Update("accounts").
+		Increment("balance", 100).
+		Decrement("attempts", 1).
+		Where(xdb.Cond.Eq("id", "acct-1")).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// UPDATE accounts SET balance = balance + $1, attempts = attempts - $2 WHERE id = $3
+	// [100 1 acct-1]
+}
+
+// Example_conditions_negated shows NotIn, NotLike, NotBetween, and Column.
+func Example_conditions_negated() {
+	sql, args, _ := xdb.Cond.NotIn("id", 1, 2, 3).ToSQL()
+	fmt.Println(sql, args)
+
+	sql, args, _ = xdb.Cond.NotLike("name", "%bot%").ToSQL()
+	fmt.Println(sql, args)
+
+	sql, args, _ = xdb.Cond.NotBetween("age", 18, 65).ToSQL()
+	fmt.Println(sql, args)
+
+	sql, _, _ = xdb.Cond.Column("updated_at", ">", "created_at").ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// id NOT IN (?, ?, ?) [1 2 3]
+	// name NOT LIKE ? [%bot%]
+	// age NOT BETWEEN ? AND ? [18 65]
+	// updated_at > created_at
+}
+
+// Example_cond_subquery shows EXISTS and IN subquery predicates.
+// The inner builder is compiled to SQL and its arguments are numbered
+// alongside the outer query's placeholders.
+func Example_cond_subquery() {
+	db := exampleDB()
+	recent := db.Select("user_id").
+		From("orders").
+		Where(xdb.Cond.Gt("total", 100))
+
+	sql, args, _ := db.Select("*").
+		From("users").
+		Where(xdb.Cond.Exists(recent)).
+		Where(xdb.Cond.Eq("active", true)).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+
+	sql, args, _ = db.Select("*").
+		From("users").
+		Where(xdb.Cond.InSubquery("id", recent)).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT * FROM users WHERE EXISTS (SELECT user_id FROM orders WHERE total > $1) AND active = $2
+	// [100 true]
+	// SELECT * FROM users WHERE id IN (SELECT user_id FROM orders WHERE total > $1)
+	// [100]
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 22: Distinct, typed joins, and subquery joins
+// ─────────────────────────────────────────────────────────────
+
+// Example_select_distinct shows SELECT DISTINCT.
+func Example_select_distinct() {
+	db := exampleDB()
+	sql, _, _ := db.Select("email").From("users").Distinct().ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// SELECT DISTINCT email FROM users
+}
+
+// Example_select_columns_reselect shows adding columns and replacing the
+// select list after the builder was created.
+func Example_select_columns_reselect() {
+	db := exampleDB()
+	base := db.Select("id").From("users")
+	sql, _, _ := base.Columns("name", "email").ToSQL()
+	fmt.Println(sql)
+	sql, _, _ = base.Reselect("name").ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// SELECT id, name, email FROM users
+	// SELECT name FROM users
+}
+
+// Example_typed_joins shows JoinOn, LeftJoinOn, and RightJoinOn.
+func Example_typed_joins() {
+	db := exampleDB()
+	sql, _, _ := db.Select("orders.id", "users.name").
+		From("orders").
+		JoinOn("users", "users.id", "=", "orders.user_id").
+		LeftJoinOn("payments", "payments.order_id", "=", "orders.id").
+		ToSQL()
+	fmt.Println(sql)
+	// Output:
+	// SELECT orders.id, users.name FROM orders JOIN users ON users.id = orders.user_id LEFT JOIN payments ON payments.order_id = orders.id
+}
+
+// Example_join_sub shows joining a subquery as a derived table.
+func Example_join_sub() {
+	db := exampleDB()
+	totals := db.Select("user_id", "SUM(amount) AS total").
+		From("orders").
+		GroupBy("user_id")
+	sql, args, _ := db.Select("users.name", "t.total").
+		From("users").
+		JoinSub(totals, "t", "t.user_id", "=", "users.id").
+		Where(xdb.Cond.Gt("t.total", 100)).
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT users.name, t.total FROM users JOIN (SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id) AS t ON t.user_id = users.id WHERE t.total > $1
+	// [100]
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 23: Value, Pluck, aggregates, CountDistinct, and chunking
+// ─────────────────────────────────────────────────────────────
+
+// Example_value_pluck shows reading a single scalar and a column slice.
+func Example_value_pluck() {
+	fmt.Println(`name, err := xdb.Value[string](ctx,
+    db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")), "name")
+
+names, err := xdb.Pluck[string](ctx,
+    db.Select().From("users").OrderBy("name", xdb.ASC), "name")`)
+	// Output:
+	// name, err := xdb.Value[string](ctx,
+	//     db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")), "name")
+	//
+	// names, err := xdb.Pluck[string](ctx,
+	//     db.Select().From("users").OrderBy("name", xdb.ASC), "name")
+}
+
+// Example_aggregates shows Sum, Avg, Min, and Max helpers.
+func Example_aggregates() {
+	fmt.Println(`total, err := xdb.Sum[int](ctx, db.Select().From("orders"), "amount")
+avg, err := xdb.Avg[float64](ctx, db.Select().From("orders"), "amount")
+low, err := xdb.Min[int](ctx, db.Select().From("orders"), "amount")
+high, err := xdb.Max[int](ctx, db.Select().From("orders"), "amount")`)
+	// Output:
+	// total, err := xdb.Sum[int](ctx, db.Select().From("orders"), "amount")
+	// avg, err := xdb.Avg[float64](ctx, db.Select().From("orders"), "amount")
+	// low, err := xdb.Min[int](ctx, db.Select().From("orders"), "amount")
+	// high, err := xdb.Max[int](ctx, db.Select().From("orders"), "amount")
+}
+
+// Example_count_distinct shows COUNT(DISTINCT column).
+func Example_count_distinct() {
+	fmt.Println(`unique, err := db.Select().From("users").
+    Where(xdb.Cond.Eq("active", true)).
+    CountDistinct(ctx, "email")`)
+	// Output:
+	// unique, err := db.Select().From("users").
+	//     Where(xdb.Cond.Eq("active", true)).
+	//     CountDistinct(ctx, "email")
+}
+
+// Example_chunk_lazy shows chunked and row-by-row iteration over large result
+// sets using LIMIT/OFFSET pagination. Always pair the query with a stable ORDER BY.
+func Example_chunk_lazy() {
+	fmt.Println(`for rows, err := range xdb.Chunk[User](ctx, db.Select().From("users").OrderBy("id", xdb.ASC), 500) {
+    if err != nil { return err }
+    for _, user := range rows {
+        // process a batch
+    }
+}
+
+for user, err := range xdb.Lazy[User](ctx, db.Select().From("users").OrderBy("id", xdb.ASC), 500) {
+    if err != nil { return err }
+    // process one row
+}`)
+	// Output:
+	// for rows, err := range xdb.Chunk[User](ctx, db.Select().From("users").OrderBy("id", xdb.ASC), 500) {
+	//     if err != nil { return err }
+	//     for _, user := range rows {
+	//         // process a batch
+	//     }
+	// }
+	//
+	// for user, err := range xdb.Lazy[User](ctx, db.Select().From("users").OrderBy("id", xdb.ASC), 500) {
+	//     if err != nil { return err }
+	//     // process one row
+	// }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 24: Key-based chunking, single-row helpers, savepoints, retries
+// ─────────────────────────────────────────────────────────────
+
+// Example_chunk_by_id_lazy_by_id shows keyset pagination by an ID column.
+// ChunkByID orders by the ID ascending and filters id > lastID between pages,
+// so it stays efficient and stable while rows are inserted or deleted.
+func Example_chunk_by_id_lazy_by_id() {
+	fmt.Println(`for rows, err := range xdb.ChunkByID[User](ctx,
+    db.Select().From("users"), 500, "id") {
+    if err != nil { return err }
+    for _, user := range rows {
+        // process a batch
+    }
+}
+
+for user, err := range xdb.LazyByID[User](ctx,
+    db.Select().From("users"), 500, "id") {
+    if err != nil { return err }
+    // process one row
+}`)
+	// Output:
+	// for rows, err := range xdb.ChunkByID[User](ctx,
+	//     db.Select().From("users"), 500, "id") {
+	//     if err != nil { return err }
+	//     for _, user := range rows {
+	//         // process a batch
+	//     }
+	// }
+	//
+	// for user, err := range xdb.LazyByID[User](ctx,
+	//     db.Select().From("users"), 500, "id") {
+	//     if err != nil { return err }
+	//     // process one row
+	// }
+}
+
+// Example_first_sole_find shows the single-row generic helpers.
+// First returns the first row, Sole requires exactly one row, and
+// Find/FindBy look up a row by a column value.
+func Example_first_sole_find() {
+	fmt.Println(`user, err := xdb.First[User](ctx, db.Select().From("users").OrderBy("id", xdb.ASC))
+
+user, err := xdb.Sole[User](ctx, db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")))
+// errors.Is(err, xdb.ErrNotFound) or errors.Is(err, xdb.ErrMultipleRows)
+
+user, err := xdb.Find[User](ctx, db.Select().From("users"), "u1")
+user, err := xdb.FindBy[User](ctx, db.Select().From("users"), "email", "alice@example.com")`)
+	// Output:
+	// user, err := xdb.First[User](ctx, db.Select().From("users").OrderBy("id", xdb.ASC))
+	//
+	// user, err := xdb.Sole[User](ctx, db.Select().From("users").Where(xdb.Cond.Eq("id", "u1")))
+	// // errors.Is(err, xdb.ErrNotFound) or errors.Is(err, xdb.ErrMultipleRows)
+	//
+	// user, err := xdb.Find[User](ctx, db.Select().From("users"), "u1")
+	// user, err := xdb.FindBy[User](ctx, db.Select().From("users"), "email", "alice@example.com")
+}
+
+// Example_transaction_savepoint shows nested transactions using savepoints.
+// Returning an error from the inner callback rolls back only the inner work;
+// the outer transaction can continue and still commit.
+func Example_transaction_savepoint() {
+	fmt.Println(`err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+    if _, err := tx.Insert("users").Columns("id").Values("u1").Exec(ctx); err != nil {
+        return err
+    }
+    innerErr := tx.Tx(ctx, func(inner *xdb.TxDB) error {
+        if _, err := inner.Insert("users").Columns("id").Values("u2").Exec(ctx); err != nil {
+            return err
+        }
+        return errors.New("roll back only u2")
+    })
+    if innerErr != nil {
+        // savepoint rolled back; the outer transaction is still usable
+    }
+    _, err := tx.Insert("users").Columns("id").Values("u3").Exec(ctx)
+    return err
+})`)
+	// Output:
+	// err := db.Tx(ctx, func(tx *xdb.TxDB) error {
+	//     if _, err := tx.Insert("users").Columns("id").Values("u1").Exec(ctx); err != nil {
+	//         return err
+	//     }
+	//     innerErr := tx.Tx(ctx, func(inner *xdb.TxDB) error {
+	//         if _, err := inner.Insert("users").Columns("id").Values("u2").Exec(ctx); err != nil {
+	//             return err
+	//         }
+	//         return errors.New("roll back only u2")
+	//     })
+	//     if innerErr != nil {
+	//         // savepoint rolled back; the outer transaction is still usable
+	//     }
+	//     _, err := tx.Insert("users").Columns("id").Values("u3").Exec(ctx)
+	//     return err
+	// })
+}
+
+// Example_tx_retry shows TxRetry, which retries a transaction on
+// ErrSerialization and ErrLockTimeout.
+func Example_tx_retry() {
+	fmt.Println(`err := db.TxRetry(ctx, 3, func(tx *xdb.TxDB) error {
+    _, err := tx.Update("accounts").Decrement("balance", 100).
+        Where(xdb.Cond.Eq("id", "from")).Exec(ctx)
+    return err
+})`)
+	// Output:
+	// err := db.TxRetry(ctx, 3, func(tx *xdb.TxDB) error {
+	//     _, err := tx.Update("accounts").Decrement("balance", 100).
+	//         Where(xdb.Cond.Eq("id", "from")).Exec(ctx)
+	//     return err
+	// })
+}
+
+// ─────────────────────────────────────────────────────────────
+// Suite 25: Raw ordering, struct metadata, snake_case, Go migrations
+// ─────────────────────────────────────────────────────────────
+
+// Example_order_by_raw shows ORDER BY expressions that need expressions or
+// bound arguments, on SELECT, UPDATE, and DELETE builders.
+func Example_order_by_raw() {
+	db := exampleDB()
+	sql, args, _ := db.Select("id", "name").
+		From("users").
+		Where(xdb.Cond.Eq("active", true)).
+		OrderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", "u2").
+		ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// SELECT id, name FROM users WHERE active = $1 ORDER BY CASE WHEN id = $2 THEN 0 ELSE 1 END, id ASC
+	// [true u2]
+}
+
+// Example_fields_metadata shows the exported struct metadata helpers.
+// Fields returns explicit db-tagged mappings; FieldsSnake adds snake_case
+// fallbacks; ColumnName converts a Go field name to its snake_case column.
+func Example_fields_metadata() {
+	type User struct {
+		ID       string `db:"id"`
+		UserName string `db:"username"`
+		Email    string
+	}
+	for _, f := range xdb.Fields(reflect.TypeOf(User{})) {
+		fmt.Println(f.Column, f.Index)
+	}
+	for _, f := range xdb.FieldsSnake(reflect.TypeOf(User{})) {
+		fmt.Println("snake:", f.Column, f.Index)
+	}
+	fmt.Println(xdb.ColumnName("UserID"))
+	// Output:
+	// id [0]
+	// username [1]
+	// snake: id [0]
+	// snake: username [1]
+	// snake: email [2]
+	// user_id
+}
+
+// Example_snake_case_columns shows opt-in snake_case fallback for structs
+// without db tags. Enable it with DBConfig.SnakeCaseColumns or WithSnakeCase.
+func Example_snake_case_columns() {
+	db := exampleDB().WithSnakeCase(true)
+	type User struct {
+		ID       string
+		UserName string
+	}
+	sql, args, _ := db.Insert("users").Struct(User{ID: "u1", UserName: "alice"}).ToSQL()
+	fmt.Println(sql)
+	fmt.Println(args)
+	// Output:
+	// INSERT INTO users (id,user_name) VALUES ($1,$2)
+	// [u1 alice]
+}
+
+// Example_go_migrations shows Go-defined migrations with Migrator.
+// Migrations run in ascending Name order in one batch; Rollback runs the
+// latest batch's Down callbacks in descending order.
+func Example_go_migrations() {
+	fmt.Println(`m := xdb.Migrator{
+    DB: db,
+    Migrations: []xdb.Migration{
+        {Name: "001_create_users", Run: createUsers, Down: dropUsers},
+        {Name: "002_seed_users", Run: seedUsers, Down: unseedUsers},
+    },
+}
+applied, err := m.Migrate(ctx)
+rolledBack, err := m.Rollback(ctx)
+names, err := m.Applied(ctx)`)
+	// Output:
+	// m := xdb.Migrator{
+	//     DB: db,
+	//     Migrations: []xdb.Migration{
+	//         {Name: "001_create_users", Run: createUsers, Down: dropUsers},
+	//         {Name: "002_seed_users", Run: seedUsers, Down: unseedUsers},
+	//     },
+	// }
+	// applied, err := m.Migrate(ctx)
+	// rolledBack, err := m.Rollback(ctx)
+	// names, err := m.Applied(ctx)
 }

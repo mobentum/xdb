@@ -22,10 +22,10 @@ type Dialect interface {
 
 type postgresDialect struct{}
 
-func (postgresDialect) Placeholder() placeholderFormat   { return dollarPlaceholder }
-func (postgresDialect) DriverName() string                 { return "postgres" }
-func (postgresDialect) SupportsReturning() bool            { return true }
-func (postgresDialect) SupportsOnConflict() bool           { return true }
+func (postgresDialect) Placeholder() placeholderFormat { return dollarPlaceholder }
+func (postgresDialect) DriverName() string             { return "postgres" }
+func (postgresDialect) SupportsReturning() bool        { return true }
+func (postgresDialect) SupportsOnConflict() bool       { return true }
 func (postgresDialect) ILike(col, pattern string) Predicate {
 	return iLikePred{col: col, pattern: pattern}
 }
@@ -35,10 +35,10 @@ func (postgresDialect) QuoteIdent(ident string) string { return `"` + ident + `"
 
 type mysqlDialect struct{}
 
-func (mysqlDialect) Placeholder() placeholderFormat  { return questionPlaceholder }
-func (mysqlDialect) DriverName() string                { return "mysql" }
-func (mysqlDialect) SupportsReturning() bool           { return false }
-func (mysqlDialect) SupportsOnConflict() bool          { return true }
+func (mysqlDialect) Placeholder() placeholderFormat { return questionPlaceholder }
+func (mysqlDialect) DriverName() string             { return "mysql" }
+func (mysqlDialect) SupportsReturning() bool        { return false }
+func (mysqlDialect) SupportsOnConflict() bool       { return true }
 func (mysqlDialect) ILike(col, pattern string) Predicate {
 	return likePred{col: "LOWER(" + col + ")", pattern: strings.ToLower(pattern)}
 }
@@ -48,10 +48,10 @@ func (mysqlDialect) QuoteIdent(ident string) string { return "`" + ident + "`" }
 
 type sqliteDialect struct{}
 
-func (sqliteDialect) Placeholder() placeholderFormat  { return questionPlaceholder }
-func (sqliteDialect) DriverName() string                { return "sqlite3" }
-func (sqliteDialect) SupportsReturning() bool           { return true }
-func (sqliteDialect) SupportsOnConflict() bool          { return false }
+func (sqliteDialect) Placeholder() placeholderFormat { return questionPlaceholder }
+func (sqliteDialect) DriverName() string             { return "sqlite3" }
+func (sqliteDialect) SupportsReturning() bool        { return true }
+func (sqliteDialect) SupportsOnConflict() bool       { return true }
 func (sqliteDialect) ILike(col, pattern string) Predicate {
 	// SQLite has no ILIKE keyword, but its LIKE operator is already
 	// case-insensitive for ASCII by default, so a plain LIKE suffices.

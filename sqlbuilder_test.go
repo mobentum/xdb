@@ -20,7 +20,7 @@ func TestSelectData_ToSQL_AllParts(t *testing.T) {
 		},
 		groupBy: []string{"role_id"},
 		having:  Cond.Gt("COUNT(*)", 5),
-		orderBy: []string{"name ASC"},
+		orderBy: []orderClause{{sql: "name ASC"}},
 		limit:   uint64Ptr(10),
 		offset:  uint64Ptr(20),
 		suffixes: []suffixClause{
@@ -67,8 +67,8 @@ func TestSelectData_Prefix(t *testing.T) {
 
 func TestSelectData_Prefix_WithArgs(t *testing.T) {
 	sql, args, err := selectData{
-		columns: []string{"*"},
-		from:    "t",
+		columns:    []string{"*"},
+		from:       "t",
 		wherePreds: []Predicate{Cond.Eq("id", 42)},
 		prefixes: []suffixClause{
 			{sql: "WITH cte AS (SELECT * FROM t WHERE x = ?)", args: []any{99}},
@@ -163,8 +163,8 @@ func TestInsertData_ToSQL_Suffix(t *testing.T) {
 
 func TestUpdateData_ToSQL_Basic(t *testing.T) {
 	sql, args, err := updateData{
-		table: "users",
-		sets:  []setItem{{col: "name", val: "Bob"}, {col: "email", val: "b@x.com"}},
+		table:      "users",
+		sets:       []setItem{{col: "name", val: "Bob"}, {col: "email", val: "b@x.com"}},
 		wherePreds: []Predicate{Cond.Eq("id", "123")},
 	}.ToSQL(dollarPlaceholder)
 	require.NoError(t, err)
@@ -188,7 +188,7 @@ func TestUpdateData_ToSQL_OrderByLimit(t *testing.T) {
 		table:      "users",
 		sets:       []setItem{{col: "status", val: "archived"}},
 		wherePreds: []Predicate{Cond.Eq("id", "x")},
-		orderBy:    []string{"created_at DESC"},
+		orderBy:    []orderClause{{sql: "created_at DESC"}},
 		limit:      uint64Ptr(10),
 	}.ToSQL(dollarPlaceholder)
 	require.NoError(t, err)
@@ -227,7 +227,7 @@ func TestDeleteData_ToSQL_OrderByLimit(t *testing.T) {
 	sql, args, err := deleteData{
 		table:      "sessions",
 		wherePreds: []Predicate{Cond.Lt("expires_at", "2024-01-01")},
-		orderBy:    []string{"expires_at ASC"},
+		orderBy:    []orderClause{{sql: "expires_at ASC"}},
 		limit:      uint64Ptr(100),
 	}.ToSQL(dollarPlaceholder)
 	require.NoError(t, err)
@@ -306,7 +306,7 @@ func TestSelectData_Union(t *testing.T) {
 	main := selectData{columns: []string{"id"}, from: "t1", wherePreds: []Predicate{Cond.Eq("active", true)}}
 	other := selectData{columns: []string{"id"}, from: "t2", wherePreds: []Predicate{Cond.Eq("active", true)}}
 	d := main.Union("UNION", false, other)
-	d.orderBy = []string{"id ASC"}
+	d.orderBy = []orderClause{{sql: "id ASC"}}
 
 	sql, args, err := d.ToSQL(dollarPlaceholder)
 	require.NoError(t, err)

@@ -5,19 +5,31 @@
 - **sqlx dependency required** — struct scanning, transactions, and `Rows` iteration are delegated to `github.com/jmoiron/sqlx`. xdb cannot execute queries without it.
 - **`One()` / `All()` / `Each()` need a real DB** — `ToSQL()` works without a connection, but execution methods require a live `*sqlx.DB`.
 - **Error translation is best-effort** — driver error matching uses string patterns and may miss edge cases or future driver versions. Unmatched errors are returned as-is.
+- **`InsertGetID` is single-row** — it does not use `BatchSize`; PostgreSQL uses `RETURNING column` (default `id`), while MySQL/SQLite use `LastInsertId`. Use `InsertGetIDColumn` when the key column is not `id`.
+- **`UpdateOrInsert` is not atomic** — it checks existence, then updates or inserts. Concurrent callers can both insert a matching row. Use `OnConflictDoUpdate` against a unique index when concurrent deduplication is required; at least one lookup attribute is required.
+- **`Chunk` / `Lazy` use OFFSET pagination** — they add `LIMIT`/`OFFSET` to each page and overwrite any existing limit/offset. Always pair them with a deterministic `ORDER BY`; `size` must be positive.
+- **`ChunkByID` / `LazyByID` use keyset pagination** — they replace the query's `ORDER BY` with `idColumn ASC` and add `idColumn > lastID` between pages. The ID column must be selected explicitly or present as a `db:`-tagged field on the destination struct (a scalar destination must select only the ID column). They do not support descending traversal or composite keys, and text keys compare using the database collation. One extra empty page query runs when the last page is full.
+- **`First` / `Sole` / `Find` assumptions** — `First` sets `LIMIT 1`, `Sole` sets `LIMIT 2` and scans up to two rows to detect `ErrMultipleRows`, and `Find` assumes an `id` column (use `FindBy` for another column). All return `ErrNotFound` when no row matches.
+- **Nested transactions use savepoints** — `TxDB.Tx` emits internal savepoint names (`xdb_sp_N`). Panics roll back the savepoint and re-panic. On MySQL/MariaDB, DDL inside a transaction still commits implicitly and is not protected by savepoints.
+- **`TxRetry` only retries known retryable errors** — it retries `ErrSerialization` and `ErrLockTimeout` up to `attempts` times (minimum 1). The callback must be idempotent and must not perform non-transactional side effects; context cancellation stops retries.
+- **Conflict helper dialects differ** — `OnConflictDoNothing` renders `ON CONFLICT ... DO NOTHING` on PostgreSQL/SQLite and `INSERT IGNORE` on MySQL. MySQL's `INSERT IGNORE` also ignores some other errors (for example invalid values and foreign-key failures), so it is broader than a unique conflict. `OnConflictDoUpdate` requires `conflictCols` on PostgreSQL/SQLite, and deriving update columns needs inserted columns via `Columns`/`Values` or `SetMap`; pass explicit `updateCols` otherwise.
+- **Typed joins trust identifiers** — `JoinOn`/`LeftJoinOn`/`RightJoinOn` compose table/column strings without quoting or operator validation. `Cond.Column` validates its comparison operator, but identifiers remain caller-controlled.
 
 ## Struct reflection
 
 - **Reflection overhead** — `InsertBuilder.Struct`, `UpdateBuilder.Struct`, and auto-columns in `Select` use `reflect` at call time. For record counts above 10k per request, prefer the explicit `.Columns("...")` / `.Set()` chain for zero overhead.
-- **No field-name fallback** — unlike GORM, xdb never falls back to the Go field name. Every exported column field must have an explicit `db:"col"` tag to be included.
+- **No field-name fallback by default** — unlike GORM, xdb skips untagged exported fields unless `DBConfig.SnakeCaseColumns` (or `DB.WithSnakeCase(true)`) is enabled, which uses `ColumnName` for generated columns and a snake_case sqlx mapper for scanning. `Fields`/`FieldsSnake` expose the mapping explicitly; `sqlx` scanning of an externally supplied transaction (`WithTx`) uses the transaction's mapper unless created through `DB.Tx`.
 
 ## SQL coverage
 
 - **No full-text search** — no `tsvector`/`tsquery` helpers; use `Cond.Raw`.
+- **`OrderByRaw` trusts expressions** — `OrderByRaw(expr, args...)` inlines `expr` verbatim and binds `args` through the dialect placeholder formatter. Never pass untrusted input as `expr`; whitelist or use `OrderBy`/`AllowSort`.
 - **No RETURNING on DELETE/UPDATE for MySQL** — the `SupportsReturning` flag is `false` for MySQL; `One()` returns an error.
+- **Subquery helper scope** — `Cond.Exists` / `InSubquery` and `JoinSub` compile the inner builder (including its CTEs) with canonical `?` placeholders and flatten arguments into the outer query. They do not validate that the subquery returns exactly one column for `IN`, or that column counts align in joins.
 
 ## Migrations
 
+- **Go-defined migrations (`Migrator`)** — `Migrator.Migrate` runs each `Run` directly without an outer transaction (wrap in `db.Tx` inside `Run` if needed), does not take a database advisory lock (concurrent deployments can race), orders entries lexically by `Name`, and `Rollback` only rolls back the latest batch. It is independent of the `golang-migrate` SQL-file helpers and uses its own `xdb_migrations` table by default.
 - **DSN required** — `MigrateUp`/`MigrateDown` etc. fail if the DB was created via `Wrap()` (no stored DSN).
 - **Separate connection** — golang-migrate opens its own database connection; for SQLite `:memory:` this creates an isolated database invisible to xdb.
 - **Blank import required** — the caller must import the golang-migrate database driver (`_ "github.com/golang-migrate/migrate/v4/database/postgres"` etc.).
