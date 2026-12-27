@@ -1,6 +1,6 @@
 # xdb
 
-**xdb** is a fluent, immutable SQL query builder for Go. It wraps `sqlx` for execution and struct scanning, with zero reflection in SQL construction and first-class support for PostgreSQL, MySQL, and SQLite.
+**xdb** is a fluent, immutable SQL query builder for Go (Go 1.27+). It wraps `sqlx` for execution and struct scanning, with zero reflection in SQL construction and first-class support for PostgreSQL, MySQL, MariaDB, and SQLite.
 
 ## Quick start
 
@@ -40,7 +40,7 @@ go test -run=Example -v
 - **Typed conflict helpers** — `OnConflictDoNothing(cols...)` and `OnConflictDoUpdate(conflictCols, updateCols...)` render `ON CONFLICT` on PostgreSQL/SQLite and `INSERT IGNORE` / `ON DUPLICATE KEY UPDATE` on MySQL
 - **Generated IDs & update-or-insert** — `InsertGetID()` / `InsertGetIDColumn(col)` and `DB.UpdateOrInsert(ctx, table, attributes, values)`
 - **Arithmetic updates** — `UpdateBuilder.Increment(col, by)` and `Decrement(col, by)`
-- **Read helpers** — `Value[T]`, `Pluck[T]`, `Sum[A]`, `Avg`, `Min`, `Max`, `First[T]`, `Sole[T]`, `Find[T]`, `FindBy[T]`, package-level generic raw `Select[T]`/`SelectOne[T]` and receiver-style `Raw[T](ctx, db).All/One/Exec`, and `SelectBuilder.CountDistinct`
+- **Generics** — Go 1.27 generic methods on `SelectBuilder` (`Get[T]`, `First[T]`, `Sole[T]`, `Value[T]`, `Pluck[T]`, `Find[T]`, `FindBy[T]`, `Sum/Avg/Min/Max[T]`, `SimplePaginate[T]`, `CursorPaginate[T]`, `PaginateWithCount[T]`, `Chunk/Lazy/ChunkByID/LazyByID[T]`), `DB.RawSelect[T]`/`RawSelectOne[T]`, `PreparedStmt.Get[T]`/`First[T]`, plus package-level `Value`, `Pluck`, `Sum`, `First`, `Sole`, `Find`, `FindBy`, `Select`, `SelectOne`, `Raw[T]`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID`
 - **Chunked streaming** — `Chunk[T]`/`Lazy[T]` (LIMIT/OFFSET) and `ChunkByID[T]`/`LazyByID[T]` (keyset pagination)
 - **Typed & subquery joins** — `JoinOn`, `LeftJoinOn`, `RightJoinOn`, `CrossJoin`, `JoinSub`, `LeftJoinSub`, `RightJoinSub`
 - **Subquery predicates** — `Cond.Exists`, `Cond.NotExists`, `Cond.InSubquery`, `Cond.NotInSubquery`
@@ -66,7 +66,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 108 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 109 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -165,6 +165,8 @@ Consistent with `sqlx`/`gorm` conventions.
 ```go
 // SELECT
 db.Select("id", "name").From("users").Where(Cond.Eq("id", id)).One(ctx, &user)
+user, _ := db.Select("id", "name").From("users").Where(Cond.Eq("id", id)).First[User](ctx)
+users, _ := db.Select("id", "name").From("users").OrderBy("name", ASC).Get[User](ctx)
 db.Select("*").From("users").OrderBy("name", ASC).All(ctx, &users)
 db.Select("*").From("users").Count(ctx)
 db.Select("1").From("users").Where(Cond.Eq("email", e)).Exists(ctx)
@@ -314,6 +316,8 @@ if errors.Is(err, xdb.ErrMultipleRows) { /* Sole matched more than one row */ }
 db.RawOne(ctx, &count, "SELECT COUNT(*) FROM users WHERE active = $1", true)
 users, err := xdb.Select[User](ctx, db, "SELECT * FROM users WHERE active = $1", true)
 user, err := xdb.SelectOne[User](ctx, db, "SELECT * FROM users WHERE id = $1", id)
+users, err = db.RawSelect[User](ctx, "SELECT * FROM users WHERE active = $1", true)
+user, err = db.RawSelectOne[User](ctx, "SELECT * FROM users WHERE id = $1", id)
 q := xdb.Raw[User](ctx, db)
 users, err = q.All("SELECT * FROM users WHERE active = $1", true)
 user, err = q.One("SELECT * FROM users WHERE id = $1", id)

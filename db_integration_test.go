@@ -2280,3 +2280,69 @@ func TestIntegration_GenericRawWrapper(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestIntegration_GenericMethods(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	type User struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+
+	mock.ExpectQuery(`SELECT id, name FROM users ORDER BY id ASC`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice").AddRow("u2", "Bob"))
+	users, err := d.Select("id", "name").From("users").OrderBy("id", xdb.ASC).Get[User](ctx)
+	require.NoError(t, err)
+	require.Len(t, users, 2)
+
+	mock.ExpectQuery(`SELECT id, name FROM users WHERE id = \$1 LIMIT 1`).WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice"))
+	user, err := d.Select("id", "name").From("users").Where(xdb.Cond.Eq("id", "u1")).First[User](ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", user.Name)
+
+	mock.ExpectQuery(`SELECT name FROM users WHERE id = \$1 LIMIT 1`).WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("Alice"))
+	name, err := d.Select().From("users").Where(xdb.Cond.Eq("id", "u1")).Value[string](ctx, "name")
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+
+	mock.ExpectQuery(`SELECT id, name FROM users`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice"))
+	rawUsers, err := d.RawSelect[User](ctx, "SELECT id, name FROM users")
+	require.NoError(t, err)
+	require.Len(t, rawUsers, 1)
+
+	mock.ExpectQuery(`SELECT name FROM users WHERE id = \$1`).WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("Alice"))
+	rawName, err := d.RawSelectOne[string](ctx, "SELECT name FROM users WHERE id = $1", "u1")
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", rawName)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id FROM users`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("u1"))
+	mock.ExpectCommit()
+	err = d.Tx(ctx, func(tx *xdb.TxDB) error {
+		ids, err := tx.RawSelect[string](ctx, "SELECT id FROM users")
+		if err != nil {
+			return err
+		}
+		assert.Equal(t, []string{"u1"}, ids)
+		return nil
+	})
+	require.NoError(t, err)
+
+	mock.ExpectPrepare(`SELECT name FROM users WHERE id = \$1`).
+		ExpectQuery().WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("Alice"))
+	stmt, err := d.PrepareContext(ctx, "SELECT name FROM users WHERE id = $1")
+	require.NoError(t, err)
+	preparedName, err := stmt.First[string](ctx, "u1")
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", preparedName)
+	require.NoError(t, stmt.Close())
+	require.NoError(t, mock.ExpectationsWereMet())
+}

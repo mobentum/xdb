@@ -18,7 +18,7 @@
 
 ## Generics
 
-- **No generic methods** — Go does not allow type parameters on methods, so xdb exposes typed helpers as package-level functions (`xdb.Select[T]`, `xdb.SelectOne[T]`, `xdb.Paginate[T]`, `xdb.Value[T]`, etc.) or the receiver-style wrapper `xdb.Raw[T](ctx, db).All/One/Exec(...)` rather than `db.Select[T](...)`. Builder methods remain non-generic; use `SelectBuilder.One`/`All` with `*T`/`*[]T` destinations, or the generic raw helpers/wrapper for raw queries.
+- **Generic methods require Go 1.27+** — `SelectBuilder` exposes `Get[T]`, `First[T]`, `Sole[T]`, `Value[T]`, `Pluck[T]`, `Find[T]`, `FindBy[T]`, `Sum/Avg/Min/Max[T]`, `SimplePaginate[T]`, `CursorPaginate[T]`, `PaginateWithCount[T]`, `Chunk[T]`, `Lazy[T]`, `ChunkByID[T]`, `LazyByID[T]`; `DB`/`TxDB` expose `RawSelect[T]`/`RawSelectOne[T]`; `PreparedStmt` exposes `Get[T]`/`First[T]`; `Raw[T](ctx, db)` provides receiver-style raw queries. The exact `db.Select[T](ctx, rawSQL, args...)` form is not possible without breaking the existing `db.Select(cols...)` builder entry point (Go has no method overloading); use `db.Select(...).Get[T](ctx)` or `db.RawSelect[T](ctx, query, args...)`.
 
 ## Struct reflection
 

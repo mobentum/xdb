@@ -2008,20 +2008,25 @@ users, err := db.Select("id", "name").From("users").All(ctx, &users)`)
 	// users, err := db.Select("id", "name").From("users").All(ctx, &users)
 }
 
-// Example_select_generic shows package-level generic raw query helpers.
-// (Go does not permit type parameters on methods, so these are free functions.)
+// Example_select_generic shows generic raw query helpers.
 func Example_select_generic() {
 	fmt.Println(`users, err := xdb.Select[User](ctx, db,
     "select * from users where active = ?", true)
 
 user, err := xdb.SelectOne[User](ctx, db,
-    "select * from users where id = ?", id)`)
+    "select * from users where id = ?", id)
+
+users, err = db.RawSelect[User](ctx, "select * from users where active = ?", true)
+user, err = db.RawSelectOne[User](ctx, "select * from users where id = ?", id)`)
 	// Output:
 	// users, err := xdb.Select[User](ctx, db,
 	//     "select * from users where active = ?", true)
 	//
 	// user, err := xdb.SelectOne[User](ctx, db,
 	//     "select * from users where id = ?", id)
+	//
+	// users, err = db.RawSelect[User](ctx, "select * from users where active = ?", true)
+	// user, err = db.RawSelectOne[User](ctx, "select * from users where id = ?", id)
 }
 
 // Example_raw_query_wrapper shows the receiver-style generic RawQuery wrapper.
@@ -2035,4 +2040,19 @@ n, err := q.Exec("update users set active = ? where id = ?", false, id)`)
 	// users, err := q.All("select * from users where active = ?", true)
 	// user, err := q.One("select * from users where id = ?", id)
 	// n, err := q.Exec("update users set active = ? where id = ?", false, id)
+}
+
+// Example_generic_builder_methods shows Go 1.27 generic methods on SelectBuilder.
+func Example_generic_builder_methods() {
+	fmt.Println(`users, err := db.Select("id", "name").From("users").Get[User](ctx)
+user, err := db.Select("id", "name").From("users").Where(xdb.Cond.Eq("id", id)).First[User](ctx)
+unique, err := db.Select().From("users").Where(xdb.Cond.Eq("id", id)).Sole[User](ctx)
+name, err := db.Select().From("users").Where(xdb.Cond.Eq("id", id)).Value[string](ctx, "name")
+page, err := db.Select().From("users").CursorPaginate[User](ctx, xdb.CursorOrder{Column: "id"}, 20, cursor)`)
+	// Output:
+	// users, err := db.Select("id", "name").From("users").Get[User](ctx)
+	// user, err := db.Select("id", "name").From("users").Where(xdb.Cond.Eq("id", id)).First[User](ctx)
+	// unique, err := db.Select().From("users").Where(xdb.Cond.Eq("id", id)).Sole[User](ctx)
+	// name, err := db.Select().From("users").Where(xdb.Cond.Eq("id", id)).Value[string](ctx, "name")
+	// page, err := db.Select().From("users").CursorPaginate[User](ctx, xdb.CursorOrder{Column: "id"}, 20, cursor)
 }
