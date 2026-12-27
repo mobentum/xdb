@@ -122,28 +122,6 @@ func (d selectData) CrossJoin(table string) selectData {
 	return d
 }
 
-func (d selectData) JoinSub(sub selectData, alias, first, operator, second string) selectData {
-	sql, args, _ := sub.ToSQL(questionPlaceholder)
-	expr := "(" + sql + ") AS " + alias
-	if first != "" {
-		expr += " ON " + first + " " + operator + " " + second
-	}
-	d.joins = append(d.joins, joinClause{joinType: "JOIN", expr: expr, args: args})
-	return d
-}
-
-func (d selectData) LeftJoinSub(sub selectData, alias, first, operator, second string) selectData {
-	j := d.JoinSub(sub, alias, first, operator, second)
-	j.joins[len(j.joins)-1].joinType = "LEFT JOIN"
-	return j
-}
-
-func (d selectData) RightJoinSub(sub selectData, alias, first, operator, second string) selectData {
-	j := d.JoinSub(sub, alias, first, operator, second)
-	j.joins[len(j.joins)-1].joinType = "RIGHT JOIN"
-	return j
-}
-
 func (d selectData) joinSubSQL(joinType, sql, alias, first, operator, second string, args []any) selectData {
 	expr := "(" + sql + ") AS " + alias
 	if first != "" {

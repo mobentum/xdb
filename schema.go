@@ -226,12 +226,6 @@ func (b *Blueprint) add(c *Column) *Column {
 	return c
 }
 
-func (b *Blueprint) fail(err error) {
-	if b.err == nil {
-		b.err = err
-	}
-}
-
 // ID adds a big auto-incrementing primary key named id.
 func (b *Blueprint) ID() *Column { return b.BigIncrements("id") }
 

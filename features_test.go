@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -549,4 +550,35 @@ func TestMigratorValidation(t *testing.T) {
 
 	_, err = Migrator{}.Applied(context.Background())
 	assert.ErrorContains(t, err, "DB is required")
+}
+
+func TestColumnTagsTypeHelpers(t *testing.T) {
+	type item struct {
+		ID   string `db:"id"`
+		Name string
+	}
+	assert.Equal(t, []string{"id"}, columnTagsType(reflect.TypeOf(item{})))
+	assert.Equal(t, []string{"id", "name"}, columnTagsTypeMode(reflect.TypeOf(item{}), true))
+	assert.Nil(t, columnTagsType(reflect.TypeOf("string")))
+}
+
+func TestDB_WithTxAndSnakeCase(t *testing.T) {
+	d := Wrap(&sqlx.DB{})
+	d2 := d.WithSnakeCase(true)
+	assert.True(t, d2.snakeCase)
+	d3 := d2.WithTx(&sqlx.Tx{})
+	assert.True(t, d3.snakeCase)
+	assert.NotNil(t, d3.txOverride)
+	ec := d3.ec()
+	assert.Equal(t, "postgres", ec.driverName)
+}
+
+func TestForKeyShare(t *testing.T) {
+	assert.Equal(t, LockKeyShare, forKeyShare().strength)
+}
+
+func TestNew_UnknownDriver(t *testing.T) {
+	_, err := New(DBConfig{Driver: "no-such-driver", DSN: "x"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "xdb.New")
 }

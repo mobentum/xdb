@@ -8,7 +8,7 @@ xdb has three test tiers, each with a different dependency profile.
 go test ./... -count=1
 ```
 
-- **411 tests** (no build tag)
+- **417 tests** (no build tag)
 - No external dependencies
 - Test the builder chain methods, predicate rendering (including `NotIn`/`NotLike`/`NotBetween`/`Column`, `Exists`/`InSubquery`), conflict helpers, typed/subquery joins, `OrderByRaw`, placeholder formatting, immutability, error wrapping and sentinel translation, window functions, UNION/INTERSECT/EXCEPT, JSONB/array operators, JSON path rewriting across dialects, struct reflection (`Fields`/`FieldsSnake`/`ColumnName`, db: tag extraction, snake_case opt-in, Insert.Struct, Update.Struct, auto-columns in Select), Go migration validation, schema DDL generation/alter/foreign keys/dump parsing for all dialects, and the **dialect-aware render step** (ILIKE → LOWER() LIKE for MySQL, ILIKE → LIKE for SQLite)
 - Run on every `make test`
@@ -25,7 +25,7 @@ or:
 make test-integration
 ```
 
-- **104 tests** across `db_integration_test.go` and `db_mysql_integration_test.go` (module root, build tag: `integration`)
+- **113 tests** across `db_integration_test.go` and `db_mysql_integration_test.go` (module root, build tag: `integration`)
 - Uses `github.com/DATA-DOG/go-sqlmock` to simulate a PostgreSQL driver
 - `db_mysql_integration_test.go` wraps the same mock with `xdb.MySQL()` via `WrapWithDialect` and verifies MySQL-specific behavior: `?` placeholders, `ON DUPLICATE KEY`, the LOWER() ILIKE rewrite, backtick identifier quoting, and the RETURNING guard errors
 - Verifies actual SQL generation against expected patterns: placeholders, column order, clause ordering
@@ -73,11 +73,11 @@ go test -count=1 -tags=integration -coverprofile=coverage.out .
 go tool cover -func=coverage.out
 ```
 
-Current: **80.4%** statement coverage.
+Current: **84.8%** statement coverage.
 
 | Package | Files | Coverage |
 |---|---|---|
-| Root (xdb) | predicate.go, sqlbuilder.go, struct.go, db.go, select.go, mutate.go, read.go, tx.go, lock.go, cte.go, page.go, migrate.go, gomigrate.go, schema.go, schema_inspect.go, schema_dump.go, jsonpath.go, encryption.go, search.go, vector.go, prepared.go, tracing.go, errors.go, dialect.go | 80.4% |
+| Root (xdb) | predicate.go, sqlbuilder.go, struct.go, db.go, select.go, mutate.go, read.go, tx.go, lock.go, cte.go, page.go, migrate.go, gomigrate.go, schema.go, schema_inspect.go, schema_dump.go, jsonpath.go, encryption.go, search.go, vector.go, prepared.go, tracing.go, errors.go, dialect.go | 84.8% |
 
 Remaining uncovered lines are real-DB-only (`New`, `Ping`, `Migrate*`) or intentionally unexported (`forKeyShare`).
 
