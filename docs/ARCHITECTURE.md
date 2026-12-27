@@ -47,7 +47,7 @@ xdb is a fluent, immutable SQL query builder for Go. It wraps `sqlx` for executi
 
 ## Layers
 
-### 1. Public API (`db.go`, `select.go`, `mutate.go`, `read.go`, `tx.go`, `migrate.go`, `schema.go`, `struct.go`, `predicate.go`, `encryption.go`, `sqlbuilder.go`, `errors.go`, `dialect.go`)
+### 1. Public API (`db.go`, `select.go`, `cte.go`, `mutate.go`, `read.go`, `tx.go`, `migrate.go`, `schema.go`, `struct.go`, `predicate.go`, `encryption.go`, `sqlbuilder.go`, `errors.go`, `dialect.go`)
 
 Entry points for users. Each builder type uses value receivers for **immutability** — every method returns a new copy, enabling safe fork-and-extend patterns.
 
@@ -59,7 +59,7 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 | `InsertBuilder` | `mutate.go` | INSERT query builder: `BatchSize`, `Returning` with `One`/`All`, `OnConflict`, `OnConflictDoNothing`, `OnConflictDoUpdate`, `InsertGetID` |
 | `UpdateBuilder` | `mutate.go` | UPDATE query builder: `Set`, `SetExpr`, `Increment`, `Decrement`, `From`, `OrderBy`/`OrderByRaw`, `Limit`, `Returning` with `One`/`All` |
 | `DeleteBuilder` | `mutate.go` | DELETE query builder: `OrderBy`/`OrderByRaw`, `Limit`, `Returning` with `One`/`All` |
-| `CTEBuilder` | `select.go` | Common Table Expression builder; `compileSubSelect` shared by join and predicate subqueries |
+| `CTEBuilder` | `cte.go` | Common Table Expression builder; `compileSubSelect` shared by join and predicate subqueries |
 | `LockBuilder` | `select.go` | FOR UPDATE / FOR SHARE builder |
 | `Page` / `PageResult` | `read.go` | Pagination types + generic helpers (`Paginate`, `PaginateWithCount`, `SimplePaginate`, `CursorPaginate`, `CursorOrder`, `CursorResult`) |
 | `Value`, `Pluck`, `Sum`, `Avg`, `Min`, `Max`, `First`, `Sole`, `Find`, `FindBy`, `Select`, `SelectOne`, `Raw`, `RawQuery`, `Chunk`, `Lazy`, `ChunkByID`, `LazyByID` | `read.go`, `select.go`, `tx.go` | Generic read helpers/functions and generic methods colocated with their builder/helper types |
