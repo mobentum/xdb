@@ -242,3 +242,30 @@ func Find[T any](ctx context.Context, b SelectBuilder, id any) (T, error) {
 func FindBy[T any](ctx context.Context, b SelectBuilder, column string, value any) (T, error) {
 	return First[T](ctx, b.Where(Cond.Eq(column, value)))
 }
+
+// RawQuerier is satisfied by *DB and *TxDB for raw query helpers.
+type RawQuerier interface {
+	RawOne(ctx context.Context, dest any, rawSQL string, args ...any) error
+	RawAll(ctx context.Context, dest any, rawSQL string, args ...any) error
+}
+
+// Select executes a raw query and scans every row as T.
+// It uses the querier's raw read path (read replicas for DB, transaction for TxDB).
+func Select[T any](ctx context.Context, q RawQuerier, query string, args ...any) ([]T, error) {
+	var out []T
+	if err := q.RawAll(ctx, &out, query, args...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SelectOne executes a raw query and scans the first row as T, returning
+// ErrNotFound when no row matches.
+func SelectOne[T any](ctx context.Context, q RawQuerier, query string, args ...any) (T, error) {
+	var out T
+	if err := q.RawOne(ctx, &out, query, args...); err != nil {
+		var zero T
+		return zero, err
+	}
+	return out, nil
+}

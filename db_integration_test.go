@@ -2205,3 +2205,32 @@ func TestIntegration_Tracing(t *testing.T) {
 	assert.True(t, tracer.spans[2].ended)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestIntegration_GenericRawSelect(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectQuery(`SELECT id, name FROM users WHERE active = \$1`).WithArgs(true).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).
+			AddRow("u1", "Alice").AddRow("u2", "Bob"))
+	users, err := xdb.Select[struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}](ctx, d, "SELECT id, name FROM users WHERE active = $1", true)
+	require.NoError(t, err)
+	require.Len(t, users, 2)
+	assert.Equal(t, "Alice", users[0].Name)
+
+	mock.ExpectQuery(`SELECT name FROM users WHERE id = \$1`).WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).AddRow("Alice"))
+	name, err := xdb.SelectOne[string](ctx, d, "SELECT name FROM users WHERE id = $1", "u1")
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+
+	mock.ExpectQuery(`SELECT name FROM users WHERE id = \$1`).WithArgs("missing").
+		WillReturnRows(sqlmock.NewRows([]string{"name"}))
+	_, err = xdb.SelectOne[string](ctx, d, "SELECT name FROM users WHERE id = $1", "missing")
+	assert.ErrorIs(t, err, xdb.ErrNotFound)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

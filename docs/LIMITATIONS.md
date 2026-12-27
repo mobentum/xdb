@@ -16,6 +16,10 @@
 - **Read replicas are best-effort** — reader selection is random with no health checks, failover, lag awareness, or automatic sticky reads. Use `Writer()` for read-your-writes after non-transactional writes, or `kxdb` middleware for request-scoped context injection. Replicas inherit the same driver, pool settings, logger, and snake_case mapper as the writer; `RawOne`/`RawAll` read from replicas while `RawExec`, `Underlying()`, transactions, schema work, and migrations always use the writer.
 - **Typed joins trust identifiers** — `JoinOn`/`LeftJoinOn`/`RightJoinOn` compose table/column strings without quoting or operator validation. `Cond.Column` validates its comparison operator, but identifiers remain caller-controlled.
 
+## Generics
+
+- **No generic methods** — Go does not allow type parameters on methods, so xdb exposes typed helpers as package-level functions (`xdb.Select[T]`, `xdb.SelectOne[T]`, `xdb.Paginate[T]`, `xdb.Value[T]`, etc.) rather than `db.Select[T](...)`. Builder methods remain non-generic; use `SelectBuilder.One`/`All` with `*T`/`*[]T` destinations, or the free functions for raw queries.
+
 ## Struct reflection
 
 - **Reflection overhead** — `InsertBuilder.Struct`, `UpdateBuilder.Struct`, and auto-columns in `Select` use `reflect` at call time. For record counts above 10k per request, prefer the explicit `.Columns("...")` / `.Set()` chain for zero overhead.

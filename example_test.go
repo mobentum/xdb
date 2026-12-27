@@ -2007,3 +2007,19 @@ users, err := db.Select("id", "name").From("users").All(ctx, &users)`)
 	// // db.operation.name, and db.query.text attributes.
 	// users, err := db.Select("id", "name").From("users").All(ctx, &users)
 }
+
+// Example_select_generic shows package-level generic raw query helpers.
+// (Go does not permit type parameters on methods, so these are free functions.)
+func Example_select_generic() {
+	fmt.Println(`users, err := xdb.Select[User](ctx, db,
+    "select * from users where active = ?", true)
+
+user, err := xdb.SelectOne[User](ctx, db,
+    "select * from users where id = ?", id)`)
+	// Output:
+	// users, err := xdb.Select[User](ctx, db,
+	//     "select * from users where active = ?", true)
+	//
+	// user, err := xdb.SelectOne[User](ctx, db,
+	//     "select * from users where id = ?", id)
+}
