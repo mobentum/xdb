@@ -46,6 +46,7 @@ go test -run=Example -v
 - **Migrations** — `MigrateUp`, `MigrateDown`, `MigrateTo`, `MigrateStep` via `golang-migrate`, plus Go-defined `Migration` entries and `Migrator` (`Migrate`, `Rollback`, `Applied`)
 - **Struct metadata & snake_case** — exported `Fields`, `FieldsSnake`, `ColumnName`; opt-in `DBConfig.SnakeCaseColumns` / `DB.WithSnakeCase(true)` enables snake_case column fallback and sqlx scanning for untagged fields
 - **Raw ordering** — `OrderByRaw(sql, args...)` on SELECT, UPDATE, and DELETE builders
+- **Returning scans & Truncate** — `One`/`All` scans on `RETURNING` for INSERT/UPDATE/DELETE, plus dialect-aware `DB.Truncate` / `TxDB.Truncate`
 - **Conditional Where** — `WhereIf(cond, pred)` for dynamic filters
 - **Sort whitelist** — `AllowSort(cols...)` prevents ORDER BY injection
 - **Streaming** — `Each()` avoids loading entire result sets
@@ -58,7 +59,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 89 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 91 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -167,6 +168,7 @@ active.Union(archived).OrderBy("name", ASC).All(ctx, &results)
 // INSERT
 db.Insert("users").Columns("id", "name").Values(id, name).Exec(ctx)
 db.Insert("users").Columns("id", "name").Values(id, name).Returning("id").One(ctx, &u)
+ids, err := db.Insert("users").Columns("id", "name").Values(id, name).Returning("id").All(ctx, &ids)
 db.Insert("users").Columns("id", "name").Values(id, name).InsertGetID(ctx)
 db.Insert("users").SetMap(m).OnConflict("(id) DO UPDATE SET name = EXCLUDED.name").Exec(ctx)
 db.Insert("users").Columns("id", "name").Values(id, name).OnConflictDoNothing("id").Exec(ctx)
@@ -183,7 +185,9 @@ db.Update("accounts").Decrement("attempts", 1).Where(Cond.Eq("id", id)).Exec(ctx
 
 // DELETE
 db.Delete("users").Where(Cond.Eq("id", id)).Exec(ctx)
-db.Delete("sessions").Where(Cond.Lt("expires_at", t)).Returning("id").Exec(ctx)
+deleted, err := db.Delete("sessions").Where(Cond.Lt("expires_at", t)).Returning("id").One(ctx, &id)
+deletedIDs, err := db.Delete("sessions").Where(Cond.Eq("user_id", uid)).Returning("id").All(ctx, &ids)
+db.Truncate(ctx, "sessions")
 
 // Transactions
 db.Tx(ctx, func(tx *xdb.TxDB) error {

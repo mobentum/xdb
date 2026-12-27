@@ -950,3 +950,81 @@ func TestRealDB_GoMigrator(t *testing.T) {
 	_, err = db.Select("1").From("go_mig_test").Count(ctx)
 	assert.Error(t, err)
 }
+
+func TestRealDB_Truncate(t *testing.T) {
+	db := testDB(t)
+	resetItemsTable(t, db)
+	ctx := context.Background()
+
+	if _, err := db.Insert("items").Columns("name").Values("one").InsertGetID(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Insert("items").Columns("name").Values("two").InsertGetID(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	require.NoError(t, db.Truncate(ctx, "items"))
+
+	count, err := db.Select("1").From("items").Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, count)
+
+	id, err := db.Insert("items").Columns("name").Values("three").InsertGetID(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), id)
+}
+
+func TestRealDB_ReturningHelpers(t *testing.T) {
+	db := testDB(t)
+	if db.Dialect().DriverName() == "mysql" {
+		t.Skip("MySQL does not support RETURNING")
+	}
+	ctx := context.Background()
+
+	type user struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	var inserted []user
+	err := db.Insert("users").Columns("id", "name").
+		Values("u1", "Alice").Values("u2", "Bob").
+		Returning("id", "name").
+		All(ctx, &inserted)
+	require.NoError(t, err)
+	require.Len(t, inserted, 2)
+	assert.Equal(t, "Alice", inserted[0].Name)
+
+	var updatedName string
+	err = db.Update("users").Set("name", "Alice Updated").
+		Where(xdb.Cond.Eq("id", "u1")).
+		Returning("name").
+		One(ctx, &updatedName)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice Updated", updatedName)
+
+	var updatedIDs []string
+	err = db.Update("users").Set("name", "Everyone").
+		Returning("id").
+		All(ctx, &updatedIDs)
+	require.NoError(t, err)
+	assert.Len(t, updatedIDs, 2)
+
+	var deletedID string
+	err = db.Delete("users").Where(xdb.Cond.Eq("id", "u1")).
+		Returning("id").
+		One(ctx, &deletedID)
+	require.NoError(t, err)
+	assert.Equal(t, "u1", deletedID)
+
+	err = db.Delete("users").Where(xdb.Cond.Eq("id", "missing")).
+		Returning("id").
+		One(ctx, &deletedID)
+	assert.ErrorIs(t, err, xdb.ErrNotFound)
+
+	var deletedIDs []string
+	err = db.Delete("users").Where(xdb.Cond.Eq("id", "u2")).
+		Returning("id").
+		All(ctx, &deletedIDs)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u2"}, deletedIDs)
+}

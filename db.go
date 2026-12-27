@@ -391,6 +391,13 @@ func (d *DB) TxRetry(ctx context.Context, attempts int, fn func(*TxDB) error) er
 // UpdateOrInsert updates the row matching attributes with values, or inserts the
 // merged attributes and values when no row matches. It checks existence first, so
 // concurrent callers can race; use OnConflictDoUpdate for atomic upserts.
+// Truncate removes every row from table and resets auto-increment sequences
+// where supported: RESTART IDENTITY on PostgreSQL, TRUNCATE on MySQL, and
+// DELETE plus sqlite_sequence cleanup on SQLite.
+func (d *DB) Truncate(ctx context.Context, table string) error {
+	return truncate(ctx, d.ec(), table)
+}
+
 func (d *DB) UpdateOrInsert(ctx context.Context, table string, attributes, values map[string]any) error {
 	return updateOrInsert(ctx, d.ec(), table, attributes, values)
 }

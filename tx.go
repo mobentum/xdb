@@ -87,6 +87,13 @@ func (t *TxDB) UpdateOrInsert(ctx context.Context, table string, attributes, val
 	return updateOrInsert(ctx, ec, table, attributes, values)
 }
 
+// Truncate runs DB.Truncate on the transaction.
+func (t *TxDB) Truncate(ctx context.Context, table string) error {
+	ec := t.ec
+	ec.ext = t.tx
+	return truncate(ctx, ec, table)
+}
+
 // RawOne executes rawSQL on the transaction and scans a single row into dest.
 func (t *TxDB) RawOne(ctx context.Context, dest any, rawSQL string, args ...any) error {
 	ec := t.ec

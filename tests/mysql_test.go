@@ -161,3 +161,16 @@ func TestMySQL_MigrateUpAndDown(t *testing.T) {
 	err = db.RawOne(ctx, &n, "SELECT COUNT(*) FROM migration_test")
 	assert.Error(t, err)
 }
+
+func TestMySQL_DeleteReturningUnsupported(t *testing.T) {
+	requireMySQL(t)
+	db := testDB(t)
+	ctx := context.Background()
+	_, err := db.Insert("users").Columns("id", "name").Values("u1", "Alice").Exec(ctx)
+	require.NoError(t, err)
+
+	var id string
+	err = db.Delete("users").Where(xdb.Cond.Eq("id", "u1")).Returning("id").One(ctx, &id)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support RETURNING")
+}

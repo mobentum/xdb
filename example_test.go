@@ -1591,3 +1591,46 @@ names, err := m.Applied(ctx)`)
 	// rolledBack, err := m.Rollback(ctx)
 	// names, err := m.Applied(ctx)
 }
+
+// ─────────────────────────────────────────────────────────────
+// Suite 26: Returning scans and Truncate
+// ─────────────────────────────────────────────────────────────
+
+// Example_returning_all shows scanning RETURNING results from INSERT, UPDATE,
+// and DELETE with One (first row) and All (every returned row).
+func Example_returning_all() {
+	fmt.Println(`inserted, err := db.Insert("users").Columns("id", "name").
+    Values("u1", "Alice").Values("u2", "Bob").
+    Returning("id").All(ctx, &ids)
+
+updated, err := db.Update("users").Set("name", "Bob").Where(xdb.Cond.Eq("id", "u2")).
+    Returning("id").All(ctx, &ids)
+
+id, err := db.Delete("sessions").Where(xdb.Cond.Lt("expires_at", now)).
+    Returning("id").One(ctx, &id)
+deleted, err := db.Delete("sessions").Where(xdb.Cond.Eq("user_id", uid)).
+    Returning("id").All(ctx, &ids)`)
+	// Output:
+	// inserted, err := db.Insert("users").Columns("id", "name").
+	//     Values("u1", "Alice").Values("u2", "Bob").
+	//     Returning("id").All(ctx, &ids)
+	//
+	// updated, err := db.Update("users").Set("name", "Bob").Where(xdb.Cond.Eq("id", "u2")).
+	//     Returning("id").All(ctx, &ids)
+	//
+	// id, err := db.Delete("sessions").Where(xdb.Cond.Lt("expires_at", now)).
+	//     Returning("id").One(ctx, &id)
+	// deleted, err := db.Delete("sessions").Where(xdb.Cond.Eq("user_id", uid)).
+	//     Returning("id").All(ctx, &ids)
+}
+
+// Example_truncate shows deleting every row and resetting identity state.
+// PostgreSQL uses TRUNCATE ... RESTART IDENTITY, MySQL uses TRUNCATE, and
+// SQLite uses DELETE plus sqlite_sequence cleanup.
+func Example_truncate() {
+	fmt.Println(`err := db.Truncate(ctx, "sessions")
+err = tx.Truncate(ctx, "sessions")`)
+	// Output:
+	// err := db.Truncate(ctx, "sessions")
+	// err = tx.Truncate(ctx, "sessions")
+}

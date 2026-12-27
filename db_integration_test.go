@@ -1362,3 +1362,102 @@ func TestIntegration_Migrator_RollbackMissingMigration(t *testing.T) {
 	assert.ErrorContains(t, err, "not defined")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestIntegration_Returning_AllAndDelete(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+	ctx := context.Background()
+
+	mock.ExpectQuery(`INSERT INTO users \(id,name\) VALUES \(\$1,\$2\), \(\$3,\$4\) RETURNING id`).
+		WithArgs("u1", "Alice", "u2", "Bob").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("u1").AddRow("u2"))
+	var inserted []string
+	err := d.Insert("users").Columns("id", "name").
+		Values("u1", "Alice").Values("u2", "Bob").
+		Returning("id").All(ctx, &inserted)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u1", "u2"}, inserted)
+
+	mock.ExpectQuery(`UPDATE users SET name = \$1 WHERE id = \$2 RETURNING id`).
+		WithArgs("Alice2", "u1").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("u1"))
+	var updated []string
+	err = d.Update("users").Set("name", "Alice2").Where(xdb.Cond.Eq("id", "u1")).
+		Returning("id").All(ctx, &updated)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u1"}, updated)
+
+	mock.ExpectQuery(`DELETE FROM users WHERE id = \$1 RETURNING id`).
+		WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("u1"))
+	var deletedID string
+	err = d.Delete("users").Where(xdb.Cond.Eq("id", "u1")).Returning("id").One(ctx, &deletedID)
+	require.NoError(t, err)
+	assert.Equal(t, "u1", deletedID)
+
+	mock.ExpectQuery(`DELETE FROM users WHERE id = \$1 RETURNING id`).
+		WithArgs("missing").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	err = d.Delete("users").Where(xdb.Cond.Eq("id", "missing")).Returning("id").One(ctx, &deletedID)
+	assert.ErrorIs(t, err, xdb.ErrNotFound)
+
+	mock.ExpectQuery(`DELETE FROM users WHERE id = \$1 RETURNING id`).
+		WithArgs("u2").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("u2").AddRow("u3"))
+	var deleted []string
+	err = d.Delete("users").Where(xdb.Cond.Eq("id", "u2")).Returning("id").All(ctx, &deleted)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"u2", "u3"}, deleted)
+}
+
+func TestIntegration_Truncate_Postgres(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectExec(`TRUNCATE TABLE users RESTART IDENTITY`).WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, d.Truncate(context.Background(), "users"))
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	err := d.Truncate(context.Background(), "")
+	assert.Error(t, err)
+}
+
+func TestIntegration_Truncate_MySQL(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	d := xdb.WrapWithDialect(sqlx.NewDb(sqlDB, "mysql"), xdb.MySQL())
+	defer d.Close()
+
+	mock.ExpectExec(`TRUNCATE TABLE users`).WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, d.Truncate(context.Background(), "users"))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_Truncate_SQLite(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	d := xdb.WrapWithDialect(sqlx.NewDb(sqlDB, "sqlite3"), xdb.SQLite())
+	defer d.Close()
+
+	mock.ExpectExec(`DELETE FROM users`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM sqlite_sequence WHERE name = \?`).
+		WithArgs("users").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, d.Truncate(context.Background(), "users"))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestIntegration_TxTruncate(t *testing.T) {
+	d, mock := newMock(t)
+	defer d.Close()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`TRUNCATE TABLE users RESTART IDENTITY`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	err := d.Tx(context.Background(), func(tx *xdb.TxDB) error {
+		return tx.Truncate(context.Background(), "users")
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

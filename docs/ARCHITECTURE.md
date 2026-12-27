@@ -53,12 +53,12 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 
 | Type | File | Purpose |
 |---|---|---|---|
-| `DB` | `db.go` | Connection pool, builder constructors, `Tx`, `TxRetry`, `UpdateOrInsert`, `WithSnakeCase`, raw SQL |
-| `TxDB` | `tx.go` | Transaction handle; same builders as `DB`, plus nested `Tx` savepoints and `UpdateOrInsert` |
+| `DB` | `db.go` | Connection pool, builder constructors, `Tx`, `TxRetry`, `UpdateOrInsert`, `Truncate`, `WithSnakeCase`, raw SQL |
+| `TxDB` | `tx.go` | Transaction handle; same builders as `DB`, plus nested `Tx` savepoints, `UpdateOrInsert`, and `Truncate` |
 | `SelectBuilder` | `select.go` | SELECT query builder: typed joins, subquery joins, `OrderByRaw`, `Distinct`, `Columns`/`Reselect`, `Count`/`CountDistinct`, `Exists` |
-| `InsertBuilder` | `mutate.go` | INSERT query builder: `BatchSize`, `Returning`, `OnConflict`, `OnConflictDoNothing`, `OnConflictDoUpdate`, `InsertGetID` |
-| `UpdateBuilder` | `mutate.go` | UPDATE query builder: `Set`, `SetExpr`, `Increment`, `Decrement`, `From`, `OrderBy`/`OrderByRaw`, `Limit` |
-| `DeleteBuilder` | `mutate.go` | DELETE query builder: `OrderBy`/`OrderByRaw`, `Limit`, `Returning` |
+| `InsertBuilder` | `mutate.go` | INSERT query builder: `BatchSize`, `Returning` with `One`/`All`, `OnConflict`, `OnConflictDoNothing`, `OnConflictDoUpdate`, `InsertGetID` |
+| `UpdateBuilder` | `mutate.go` | UPDATE query builder: `Set`, `SetExpr`, `Increment`, `Decrement`, `From`, `OrderBy`/`OrderByRaw`, `Limit`, `Returning` with `One`/`All` |
+| `DeleteBuilder` | `mutate.go` | DELETE query builder: `OrderBy`/`OrderByRaw`, `Limit`, `Returning` with `One`/`All` |
 | `CTEBuilder` | `cte.go` | Common Table Expression builder; `compileSubSelect` shared by join and predicate subqueries |
 | `LockBuilder` | `lock.go` | FOR UPDATE / FOR SHARE builder |
 | `Page` / `PageResult` | `page.go` | Pagination types + generic helper (`Paginate`, `PaginateWithCount`) |

@@ -24,7 +24,9 @@
 
 - **No full-text search** — no `tsvector`/`tsquery` helpers; use `Cond.Raw`.
 - **`OrderByRaw` trusts expressions** — `OrderByRaw(expr, args...)` inlines `expr` verbatim and binds `args` through the dialect placeholder formatter. Never pass untrusted input as `expr`; whitelist or use `OrderBy`/`AllowSort`.
-- **No RETURNING on DELETE/UPDATE for MySQL** — the `SupportsReturning` flag is `false` for MySQL; `One()` returns an error.
+- **No RETURNING on DELETE/UPDATE for MySQL** — the `SupportsReturning` flag is `false` for MySQL; `One()`/`All()` on INSERT/UPDATE/DELETE return an error.
+- **`Returning` + `All` does not batch** — `InsertBuilder.All` executes a single INSERT statement (it does not apply `BatchSize`), matching `One`.
+- **`Truncate` dialect semantics** — PostgreSQL uses `TRUNCATE TABLE ... RESTART IDENTITY` (foreign-key-referenced tables need `CASCADE`, which xdb does not add), MySQL uses `TRUNCATE TABLE` (implicit commit, even inside a transaction), and SQLite uses `DELETE FROM` plus best-effort `sqlite_sequence` cleanup. Table names are interpolated verbatim, like other builder table names.
 - **Subquery helper scope** — `Cond.Exists` / `InSubquery` and `JoinSub` compile the inner builder (including its CTEs) with canonical `?` placeholders and flatten arguments into the outer query. They do not validate that the subquery returns exactly one column for `IN`, or that column counts align in joins.
 
 ## Migrations

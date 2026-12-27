@@ -346,6 +346,18 @@ func main() {
 	}
 	fmt.Printf("    Total users (raw): %d\n", total)
 
+	// ── Truncate ────────────────────────────────────────
+
+	fmt.Println("\n==> Truncating users...")
+	if err := db.Truncate(ctx, "users"); err != nil {
+		log.Fatal(err)
+	}
+	afterTruncate, err := db.Select("1").From("users").Count(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("    Users after truncate: %d (expected 0)\n", afterTruncate)
+
 	// ── Tear down: roll back all migrations ─────────────
 
 	fmt.Println("\n==> Rolling back migrations...")
