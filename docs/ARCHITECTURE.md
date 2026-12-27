@@ -53,7 +53,7 @@ Entry points for users. Each builder type uses value receivers for **immutabilit
 
 | Type | File | Purpose |
 |---|---|---|---|
-| `DB` | `db.go` | Connection pool, builder constructors, `Tx`, `TxRetry`, `UpdateOrInsert`, `Truncate`, `WithSnakeCase`, raw SQL |
+| `DB` | `db.go` | Writer pool + optional read replicas, builder constructors, `Tx`, `TxRetry`, `UpdateOrInsert`, `Truncate`, `WithSnakeCase`, `Writer`, raw SQL |
 | `TxDB` | `tx.go` | Transaction handle; same builders as `DB`, plus nested `Tx` savepoints, `UpdateOrInsert`, and `Truncate` |
 | `SelectBuilder` | `select.go` | SELECT query builder: typed joins, subquery joins, `OrderByRaw`, `Distinct`, `Columns`/`Reselect`, `Count`/`CountDistinct`, `Exists` |
 | `InsertBuilder` | `mutate.go` | INSERT query builder: `BatchSize`, `Returning` with `One`/`All`, `OnConflict`, `OnConflictDoNothing`, `OnConflictDoUpdate`, `InsertGetID` |
@@ -97,6 +97,10 @@ The `Predicate` interface renders SQL conditions from the `Cond` builder: compar
 ### 5. Transactions (`tx.go`, `db.go`)
 
 `DB.Tx` begins a transaction and commits or rolls back automatically on return, error, or panic. `TxDB.Tx` creates nested savepoints (`SAVEPOINT xdb_sp_N`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`) so a failed inner callback rolls back only its own work. `DB.TxRetry` reruns the entire callback when it fails with `ErrSerialization` or `ErrLockTimeout`.
+
+### 5b. Read replicas (`db.go`)
+
+`New` opens a writer pool from `WriteDSN`/`DSN` and optional reader pools from `ReadDSNs`; `WrapReplicas` accepts existing pools. `Select`, `CTE`, and read helpers (`RawOne`, `RawAll`, pagination, chunking, read helpers) choose a random reader when outside a transaction, while `Insert`/`Update`/`Delete`, `Tx`, `Schema`, migrations, `Truncate`, and `UpdateOrInsert` use the writer. `Writer()` returns a copy that forces all reads to the writer for sticky/read-your-writes behavior. `WithSnakeCase` applies the mapper to all pools.
 
 ### 6. Shared execution context (`db.go`)
 

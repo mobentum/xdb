@@ -1826,3 +1826,36 @@ func Example_json_text_select() {
 	// SELECT json_extract(data, '$.user.name') AS name FROM users WHERE json_extract(data, '$.user.name') IS NOT NULL
 	// []
 }
+
+// ─────────────────────────────────────────────────────────────
+// Suite 31: Read replicas
+// ─────────────────────────────────────────────────────────────
+
+// Example_read_replicas shows routing reads to replicas and writes to the writer.
+func Example_read_replicas() {
+	fmt.Println(`db, err := xdb.New(xdb.DBConfig{
+    Driver:   "postgres",
+    DSN:      "postgres://app@primary:5432/app?sslmode=disable",
+    ReadDSNs: []string{
+        "postgres://app@replica-1:5432/app?sslmode=disable",
+        "postgres://app@replica-2:5432/app?sslmode=disable",
+    },
+})
+// SELECT/read helpers use a randomly chosen replica outside transactions;
+// INSERT/UPDATE/DELETE, transactions, schema work, and migrations use the writer.
+// Use Writer() for read-your-own-writes (sticky reads):
+users, err := db.Writer().Select("id", "name").From("users").All(ctx, &users)`)
+	// Output:
+	// db, err := xdb.New(xdb.DBConfig{
+	//     Driver:   "postgres",
+	//     DSN:      "postgres://app@primary:5432/app?sslmode=disable",
+	//     ReadDSNs: []string{
+	//         "postgres://app@replica-1:5432/app?sslmode=disable",
+	//         "postgres://app@replica-2:5432/app?sslmode=disable",
+	//     },
+	// })
+	// // SELECT/read helpers use a randomly chosen replica outside transactions;
+	// // INSERT/UPDATE/DELETE, transactions, schema work, and migrations use the writer.
+	// // Use Writer() for read-your-own-writes (sticky reads):
+	// users, err := db.Writer().Select("id", "name").From("users").All(ctx, &users)
+}

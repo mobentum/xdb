@@ -9,6 +9,7 @@ import "github.com/mobentum/xdb"
 
 db, err := xdb.New(xdb.DBConfig{
     DSN: "postgres://user:pass@localhost:5432/mydb?sslmode=disable",
+    // Optional: WriteDSN and ReadDSNs for read/write splitting.
 })
 defer db.Close()
 ```
@@ -28,6 +29,7 @@ go test -run=Example -v
 - **Locking** — `ForUpdate().SkipLocked()`, `ForShare().NoWait()`, `Of(tables...)`
 - **Pagination** — `Paginate[T]` (2 round-trips), `PaginateWithCount[T]` (1 round-trip via `COUNT(*) OVER()`), `SimplePaginate[T]` (no COUNT; `HasMore`), and keyset `CursorPaginate[T]`
 - **Transactions** — `DB.Tx()` with auto-rollback on error or panic, nested `TxDB.Tx()` savepoints, and `DB.TxRetry()` retries on serialization/lock timeout
+- **Read replicas** — `DBConfig.WriteDSN` / `ReadDSNs` (or `WrapReplicas`); SELECT/read helpers use a random reader outside transactions, writes/transactions/schema/migrations use the writer, and `Writer()` forces sticky reads
 - **CTE** — `CTE().WithCTE()` / `WithSelectCTE()` for common table expressions
 - **UNION / INTERSECT / EXCEPT** — `Union()`, `Intersect()`, `Except()` with `All` variants
 - **Subquery in FROM** — `FromSubquery(builder, alias)` for nested selects
@@ -60,7 +62,7 @@ go test -run=Example -v
 | `docs/ARCHITECTURE.md` | Design philosophy, layers, immutability, dependencies |
 | `docs/TESTS.md` | Test tiers, coverage, how to run |
 | `docs/LIMITATIONS.md` | Known limitations |
-| `example_test.go` | 99 runnable examples covering every API surface, verified by `go test` |
+| `example_test.go` | 100 runnable examples covering every API surface, verified by `go test` |
 | `examples/basic/` | Full SQLite example with migrations, CRUD, pagination |
 | `examples/addressbook/` | HTTP API server using `kern` + `xdb` |
 
@@ -70,6 +72,10 @@ go test -run=Example -v
 - `github.com/golang-migrate/migrate/v4` — migration engine (optional)
 
 No ORM, no reflection-based cloning, no implicit database driver imports.
+
+## Kern integration
+
+For kern applications, [`kxdb`](https://github.com/mobentum/kern/tree/main/extensions/kxdb) provides named connections, request-scoped context injection, and per-request transaction middleware on top of xdb.
 
 ## Design notes
 

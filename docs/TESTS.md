@@ -25,11 +25,11 @@ or:
 make test-integration
 ```
 
-- **92 tests** across `db_integration_test.go` and `db_mysql_integration_test.go` (module root, build tag: `integration`)
+- **93 tests** across `db_integration_test.go` and `db_mysql_integration_test.go` (module root, build tag: `integration`)
 - Uses `github.com/DATA-DOG/go-sqlmock` to simulate a PostgreSQL driver
 - `db_mysql_integration_test.go` wraps the same mock with `xdb.MySQL()` via `WrapWithDialect` and verifies MySQL-specific behavior: `?` placeholders, `ON DUPLICATE KEY`, the LOWER() ILIKE rewrite, backtick identifier quoting, and the RETURNING guard errors
 - Verifies actual SQL generation against expected patterns: placeholders, column order, clause ordering
-- Covers: SELECT (One, All, Count, CountDistinct, Exists, Each, Value, Pluck, Sum/Avg/Min/Max, First, Sole, Find, FindBy, OrderByRaw), INSERT (Exec, One/All Returning, InsertGetID), UPDATE (Exec, ExecMustAffect, One/All Returning), DELETE (Exec, ExecMustAffect, One/All Returning), `Truncate` (PostgreSQL/MySQL/SQLite), transactions (commit, rollback, panic recovery, nested savepoints, `TxRetry`), `UpdateOrInsert`, `Chunk`/`Lazy`/`ChunkByID`/`LazyByID`, snake_case auto-columns, Go `Migrator` (migrate/rollback/applied/fresh/errors), `SchemaBuilder` create/alter/inspect/DDL/transaction/dump/load, JSON path queries, raw SQL helpers, pagination (Paginate/PaginateWithCount/SimplePaginate/CursorPaginate), CTE, and MySQL dialect rendering
+- Covers: SELECT (One, All, Count, CountDistinct, Exists, Each, Value, Pluck, Sum/Avg/Min/Max, First, Sole, Find, FindBy, OrderByRaw), INSERT (Exec, One/All Returning, InsertGetID), UPDATE (Exec, ExecMustAffect, One/All Returning), DELETE (Exec, ExecMustAffect, One/All Returning), `Truncate` (PostgreSQL/MySQL/SQLite), transactions (commit, rollback, panic recovery, nested savepoints, `TxRetry`), `UpdateOrInsert`, `Chunk`/`Lazy`/`ChunkByID`/`LazyByID`, snake_case auto-columns, Go `Migrator` (migrate/rollback/applied/fresh/errors), `SchemaBuilder` create/alter/inspect/DDL/transaction/dump/load, JSON path queries, read-replica routing, raw SQL helpers, pagination (Paginate/PaginateWithCount/SimplePaginate/CursorPaginate), CTE, and MySQL dialect rendering
 - Included in `make verify` alongside unit tests
 
 ## Tier 3: Real database tests
@@ -40,13 +40,13 @@ XDB_TEST_DRIVER=postgres make test-realdb   # against local PostgreSQL
 XDB_TEST_DRIVER=mysql make test-realdb      # against local MySQL
 ```
 
-- **49 tests** in `tests/realdb_test.go` and `tests/mysql_test.go`
+- **50 tests** in `tests/realdb_test.go` and `tests/mysql_test.go`
 - Requires a real database driver:
   - SQLite: `_ "github.com/mattn/go-sqlite3"` (CGO required)
   - PostgreSQL: `_ "github.com/lib/pq"` (Docker Compose or local install)
   - MySQL: `_ "github.com/go-sql-driver/mysql"` (Docker Compose or local install)
 - Build tag: `realdb` (excluded from `go test ./...`)
-- Generic CRUD tests run against the configured driver (sqlite3/postgres/mysql), including typed conflict helpers, `InsertGetID`, `UpdateOrInsert`, `Increment`/`Decrement`, `Value`/`Pluck`/aggregates/`CountDistinct`, `Chunk`/`Lazy`/`ChunkByID`/`LazyByID`, `First`/`Sole`/`Find`/`FindBy`, nested savepoints, `TxRetry`, snake_case columns, `OrderByRaw`, Go `Migrator`, `Returning` One/All scans, `Truncate`, schema creation/alter/introspection/foreign keys/dump/load/fresh, JSON path queries, simple/cursor pagination, typed/subquery joins, and negated predicates
+- Generic CRUD tests run against the configured driver (sqlite3/postgres/mysql), including typed conflict helpers, `InsertGetID`, `UpdateOrInsert`, `Increment`/`Decrement`, `Value`/`Pluck`/aggregates/`CountDistinct`, `Chunk`/`Lazy`/`ChunkByID`/`LazyByID`, `First`/`Sole`/`Find`/`FindBy`, nested savepoints, `TxRetry`, snake_case columns, `OrderByRaw`, Go `Migrator`, `Returning` One/All scans, `Truncate`, schema creation/alter/introspection/foreign keys/dump/load/fresh, JSON path queries, read-replica routing, simple/cursor pagination, typed/subquery joins, and negated predicates
 - `tests/mysql_test.go` adds MySQL-only coverage (skipped unless `XDB_TEST_DRIVER=mysql`): `ON DUPLICATE KEY` upsert, duplicate-key → `ErrDuplicateKey`, `db.ILike` / `Cond.ILike` case-insensitive search, `PaginateWithCount` window function, CTE, and migrations (up, down)
 
 ### PostgreSQL & MySQL with Docker
@@ -72,16 +72,16 @@ go test -count=1 -tags=integration -coverprofile=coverage.out .
 go tool cover -func=coverage.out
 ```
 
-Current: **81.9%** statement coverage.
+Current: **81.3%** statement coverage.
 
 | Package | Files | Coverage |
 |---|---|---|
-| Root (xdb) | predicate.go, sqlbuilder.go, struct.go, db.go, select.go, mutate.go, read.go, tx.go, lock.go, cte.go, page.go, migrate.go, gomigrate.go, schema.go, schema_inspect.go, schema_dump.go, jsonpath.go, errors.go, dialect.go | 81.9% |
+| Root (xdb) | predicate.go, sqlbuilder.go, struct.go, db.go, select.go, mutate.go, read.go, tx.go, lock.go, cte.go, page.go, migrate.go, gomigrate.go, schema.go, schema_inspect.go, schema_dump.go, jsonpath.go, errors.go, dialect.go | 81.3% |
 
 Remaining uncovered lines are real-DB-only (`New`, `Ping`, `Migrate*`) or intentionally unexported (`forKeyShare`).
 
 ## Example functions
 
-`example_test.go` contains **99 Example functions** that are compiled and verified by `go test`. They demonstrate every major API surface using `xdb.Wrap(&sqlx.DB{})` (no real connection needed) and verify the generated SQL and args match expected output. New examples cover conflict helpers, MySQL conflict rendering, increment/decrement, negated and subquery predicates, distinct/reselect, typed and subquery joins, generic read/chunk helpers, keyset chunking, single-row helpers, savepoints, transaction retries, raw ordering, struct metadata, snake_case columns, Go migrations, RETURNING scans, Truncate, the schema builder, schema alter/introspection/dump, simple/cursor pagination, and JSON path queries.
+`example_test.go` contains **100 Example functions** that are compiled and verified by `go test`. They demonstrate every major API surface using `xdb.Wrap(&sqlx.DB{})` (no real connection needed) and verify the generated SQL and args match expected output. New examples cover conflict helpers, MySQL conflict rendering, increment/decrement, negated and subquery predicates, distinct/reselect, typed and subquery joins, generic read/chunk helpers, keyset chunking, single-row helpers, savepoints, transaction retries, raw ordering, struct metadata, snake_case columns, Go migrations, RETURNING scans, Truncate, the schema builder, schema alter/introspection/dump, simple/cursor pagination, JSON path queries, and read replica configuration.
 
 These examples also appear in the `go doc` output and on `pkg.go.dev`.

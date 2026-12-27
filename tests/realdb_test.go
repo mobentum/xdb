@@ -1425,3 +1425,36 @@ func TestRealDB_JSONPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Bob", name)
 }
+
+func TestRealDB_ReadReplicaRouting(t *testing.T) {
+	driver := os.Getenv("XDB_TEST_DRIVER")
+	if driver == "" {
+		driver = "sqlite3"
+	}
+	if driver != "sqlite3" {
+		t.Skip("read replica routing smoke test uses sqlite file")
+	}
+	f := filepath.Join(t.TempDir(), "replica.db")
+	db, err := xdb.New(xdb.DBConfig{
+		Driver:   "sqlite3",
+		DSN:      f,
+		ReadDSNs: []string{f},
+	})
+	require.NoError(t, err)
+	defer db.Close()
+	ctx := context.Background()
+	_, err = db.RawExec(ctx, `CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT)`)
+	require.NoError(t, err)
+
+	_, err = db.Insert("users").Columns("id", "name").Values("u1", "Alice").Exec(ctx)
+	require.NoError(t, err)
+
+	var name string
+	err = db.Select("name").From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &name)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice", name)
+
+	count, err := db.Writer().Select("1").From("users").Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+}

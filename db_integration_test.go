@@ -1780,3 +1780,60 @@ func TestIntegration_SchemaDropAllAndDumpLoad(t *testing.T) {
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestIntegration_ReplicationRouting(t *testing.T) {
+	writerSQL, writerMock, err := sqlmock.New()
+	require.NoError(t, err)
+	readerSQL, readerMock, err := sqlmock.New()
+	require.NoError(t, err)
+	writer := sqlx.NewDb(writerSQL, "postgres")
+	reader := sqlx.NewDb(readerSQL, "postgres")
+	d := xdb.WrapReplicas(writer, []*sqlx.DB{reader}, xdb.Postgres())
+	defer d.Close()
+	ctx := context.Background()
+
+	type User struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+	readerMock.ExpectQuery(`SELECT id, name FROM users WHERE id = \$1`).WithArgs("u1").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice"))
+	var u User
+	require.NoError(t, d.Select("id", "name").From("users").Where(xdb.Cond.Eq("id", "u1")).One(ctx, &u))
+	assert.Equal(t, "Alice", u.Name)
+
+	readerMock.ExpectQuery(`SELECT id, name FROM users`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u1", "Alice"))
+	var users []User
+	require.NoError(t, d.RawAll(ctx, &users, "SELECT id, name FROM users"))
+
+	writerMock.ExpectExec(`INSERT INTO users \(id,name\) VALUES \(\$1,\$2\)`).WithArgs("u2", "Bob").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	_, err = d.Insert("users").Columns("id", "name").Values("u2", "Bob").Exec(ctx)
+	require.NoError(t, err)
+
+	writerMock.ExpectExec(`UPDATE users SET name = \$1`).WithArgs("x").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	_, err = d.RawExec(ctx, "UPDATE users SET name = $1", "x")
+	require.NoError(t, err)
+
+	writerMock.ExpectQuery(`SELECT id, name FROM users`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("u2", "Bob"))
+	require.NoError(t, d.Writer().Select("id", "name").From("users").All(ctx, &users))
+
+	writerMock.ExpectExec(`CREATE TABLE "logs" \("id" BIGSERIAL PRIMARY KEY\)`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	require.NoError(t, d.Schema().Create(ctx, "logs", func(b *xdb.Blueprint) { b.ID() }))
+
+	writerMock.ExpectBegin()
+	writerMock.ExpectExec(`INSERT INTO users \(id\) VALUES \(\$1\)`).WithArgs("u3").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	writerMock.ExpectCommit()
+	require.NoError(t, d.Tx(ctx, func(tx *xdb.TxDB) error {
+		_, err := tx.Insert("users").Columns("id").Values("u3").Exec(ctx)
+		return err
+	}))
+
+	require.NoError(t, writerMock.ExpectationsWereMet())
+	require.NoError(t, readerMock.ExpectationsWereMet())
+}
